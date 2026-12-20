@@ -17,10 +17,10 @@ import asyncio
 
 import pytest
 
-from freefall.brain.loop import ActionTiming
-from freefall.commands import parse_line
-from freefall.decide.local import risky
-from freefall.elements import parse_table
+from morpheus.brain.loop import ActionTiming
+from morpheus.commands import parse_line
+from morpheus.decide.local import risky
+from morpheus.elements import parse_table
 
 from test_brain import make
 from test_elements import payload

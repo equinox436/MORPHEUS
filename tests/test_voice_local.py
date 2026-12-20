@@ -1,4 +1,4 @@
-"""Voice that stays on the Mac (whisper-local) and the spoken-language setting.
+"""Voice that stays on this machine (whisper-local) and the spoken-language setting.
 
 Every test that talks to a speech-to-text server runs with networking to
 anything but loopback blocked (the `offline` fixture), against a fake
@@ -21,9 +21,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall.audio import write_wav
-from freefall.audio.local_speech import LocalSpeechError
-from freefall.audio.stt import (
+from morpheus.audio import write_wav
+from morpheus.audio.local_speech import LocalSpeechError
+from morpheus.audio.stt import (
     LocalURLError,
     LocalWhisper,
     OpenAITranscription,
@@ -34,11 +34,11 @@ from freefall.audio.stt import (
     probe_local,
     voice_stays_local,
 )
-from freefall.brain.prompt import system_prompt
-from freefall.cli import build_parser, main, serve_notes, voice_check
-from freefall.config import Config
-from freefall.decide.local import LocalDecider, risk_level
-from freefall.decide import base as dq
+from morpheus.brain.prompt import system_prompt
+from morpheus.cli import build_parser, main, serve_notes, voice_check
+from morpheus.config import Config
+from morpheus.decide.local import LocalDecider, risk_level
+from morpheus.decide import base as dq
 
 SPANISH = "Abre una pestaña nueva."
 # How a connection to a closed loopback port fails: refused, or timed out on Windows.
@@ -159,7 +159,7 @@ class FakeWhisper:
 @pytest.fixture
 def whisper(monkeypatch):
     fake = FakeWhisper()
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", fake.url)
     yield fake
     fake.close()
 
@@ -230,19 +230,19 @@ def test_local_stt_url_must_be_loopback():
 
 
 def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
-    """FREEFALL_ALLOW_CLEARTEXT_BASE_URL relaxes the general provider URL
-    check; voice that stays on this Mac keeps its own loopback-only rule."""
-    monkeypatch.setenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://192.168.1.20:8178/v1")
+    """MORPHEUS_ALLOW_CLEARTEXT_BASE_URL relaxes the general provider URL
+    check; voice that stays on this machine keeps its own loopback-only rule."""
+    monkeypatch.setenv("MORPHEUS_ALLOW_CLEARTEXT_BASE_URL", "1")
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", "http://192.168.1.20:8178/v1")
     cfg = Config(stt="whisper-local")
     with pytest.raises(LocalURLError, match="must listen on 127.0.0.1"):
         make_stt(cfg.stt, cfg)
     line, fix = voice_check(cfg)
-    assert line.endswith("language auto") and "REFUSED" in line and "not on this Mac" in fix
+    assert line.endswith("language auto") and "REFUSED" in line and "not on this machine" in fix
 
 
 def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://203.0.113.7:8178/v1")
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", "http://203.0.113.7:8178/v1")
     _fake_capture(monkeypatch)
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
@@ -298,7 +298,7 @@ def test_local_transcription_sends_language_and_16k_audio_and_no_key(offline, wh
 def test_local_transcription_refuses_redirects(offline, monkeypatch):
     target = FakeWhisper()
     bounce = FakeWhisper(status=307, location=target.url + "/audio/transcriptions")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", bounce.url)
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", bounce.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError, match="redirect"):
@@ -313,18 +313,18 @@ def test_local_transcription_says_what_to_do_when_no_server_runs(offline, monkey
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]  # closed again: nothing listens there
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
     cfg = Config(stt="whisper-local")
     with pytest.raises(LocalSpeechError, match="No local Whisper server") as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
     assert str(exc.value) == "No local Whisper server. See Settings."
-    assert "the README section Voice that stays on your Mac" in exc.value.detail
+    assert "the README section Voice that stays on your machine" in exc.value.detail
     assert "Cannot transcribe" not in exc.value.detail
 
 
 def test_local_whisper_http_error_is_user_facing_and_scrubbed(offline, monkeypatch):
     fake = FakeWhisper(status=503, text="secret-upstream-detail")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", fake.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError, match="Local Whisper error") as exc:
@@ -342,7 +342,7 @@ def test_no_server_message_names_only_the_loopback_host_and_port(offline, monkey
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]  # closed again: nothing listens there
     url = f"http://127.0.0.1:{port}/someone/v1?token=sk-local-0000"
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", url)
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", url)
     cfg = Config(stt="whisper-local")
     with pytest.raises(LocalSpeechError) as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
@@ -357,7 +357,7 @@ def test_redirect_message_does_not_claim_nothing_was_sent(offline, monkeypatch):
     redirect is refused."""
     target = FakeWhisper()
     bounce = FakeWhisper(status=307, location=target.url + "/audio/transcriptions")
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", bounce.url)
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", bounce.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError) as exc:
@@ -373,7 +373,7 @@ def test_redirect_message_does_not_claim_nothing_was_sent(offline, monkeypatch):
 @pytest.mark.parametrize("raw", [b"not json", b'["a list"]', b'{"text": 7}'])
 def test_unreadable_local_answer_is_a_plain_user_message(offline, monkeypatch, raw):
     fake = FakeWhisper(raw=raw)
-    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    monkeypatch.setenv("MORPHEUS_WHISPER_LOCAL_BASE_URL", fake.url)
     try:
         cfg = Config(stt="whisper-local")
         with pytest.raises(LocalSpeechError, match="^Local Whisper answer unreadable.$"):
@@ -396,7 +396,7 @@ def test_cloud_transcription_gets_the_language_too(monkeypatch):
         urls.append(base_url)
         return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
-    monkeypatch.setattr("freefall.audio.stt.client", fake_client)
+    monkeypatch.setattr("morpheus.audio.stt.client", fake_client)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-0000000000000000")
     cfg = Config(stt="openai:gpt-4o-mini-transcribe", stt_language="pt-BR")
     cfg.stt_language = normalize_language(cfg.stt_language)
@@ -409,7 +409,7 @@ def test_cloud_transcription_gets_the_language_too(monkeypatch):
 
 
 def test_gemini_transcription_names_the_language_in_its_prompt():
-    from freefall.audio.stt import GeminiTranscription
+    from morpheus.audio.stt import GeminiTranscription
 
     es = make_stt("gemini:gemini-3.5-flash-lite", Config(stt_language="es"))
     assert isinstance(es, GeminiTranscription) and es.prompt.startswith("The speaker uses Spanish.")
@@ -420,7 +420,7 @@ def test_gemini_transcription_names_the_language_in_its_prompt():
 def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     cfg = Config(stt="whisper-local", stt_language="es")
     line, fix = voice_check(cfg)
-    assert "audio stays on this Mac" in line and f"answers at {whisper.url}" in line and "Spanish" in line
+    assert "audio stays on this machine" in line and f"answers at {whisper.url}" in line and "Spanish" in line
     assert fix is None
     assert [r["path"] for r in whisper.requests] == ["/v1/models"]  # a GET, no audio sent
 
@@ -435,7 +435,7 @@ def test_doctor_says_whether_the_local_server_answers(offline, whisper):
 
 
 def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
-    import freefall.cli as cli
+    import morpheus.cli as cli
 
     monkeypatch.setattr(cli, "_perm_checks", lambda: [])
     monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
@@ -445,11 +445,11 @@ def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     assert main(["doctor", "--stt", "whisper-local", "--stt-language", "es"]) == 0
     out = capsys.readouterr().out
-    assert "Voice (speech-to-text): whisper-local, audio stays on this Mac: answers at" in out
+    assert "Voice (speech-to-text): whisper-local, audio stays on this machine: answers at" in out
 
 
 def test_doctor_checks_on_device_stt_models(monkeypatch):
-    from freefall.audio import local_speech
+    from morpheus.audio import local_speech
 
     monkeypatch.setattr(local_speech, "problem", lambda spec: f"The speech model {spec} is not downloaded.")
     line, fix = voice_check(Config(stt="parakeet:v3"))
@@ -506,7 +506,7 @@ def test_offline_decider_hears_requests_and_risk_in_other_languages():
 def _fake_capture(monkeypatch):
     from PIL import Image
 
-    from freefall.types import DisplayGeometry
+    from morpheus.types import DisplayGeometry
 
     class Backend:
         name = "test"
@@ -515,19 +515,19 @@ def _fake_capture(monkeypatch):
             return Image.new("RGB", (320, 200), "white")
 
     display = DisplayGeometry(1, 0, 0, 320, 200, 1.0)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *a, **k: Backend())
-    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda *a, **k: display)
-    monkeypatch.setattr("freefall.capture.displays.cursor_position", lambda: (10.0, 10.0))
+    monkeypatch.setattr("morpheus.capture.backends.make_backend", lambda *a, **k: Backend())
+    monkeypatch.setattr("morpheus.capture.displays.pick_display", lambda *a, **k: display)
+    monkeypatch.setattr("morpheus.capture.displays.cursor_position", lambda: (10.0, 10.0))
 
 
 def test_voice_file_with_whisper_local_runs_offline(offline, whisper, tmp_path, monkeypatch, capsys):
-    """Done check 1: networking to anything but loopback blocked, `freefall run
+    """Done check 1: networking to anything but loopback blocked, `morpheus run
     --voice-file` with the local speech-to-text spec transcribes a `say` WAV."""
     wav = say_wav("Open a new tab", tmp_path / "request.wav")
     whisper.text = "Open a new tab."
     script = tmp_path / "script.txt"
     script.write_text('press cmd+t\ndone "opened a new tab"\n')
-    monkeypatch.setenv("FREEFALL_FAKE_SCRIPT_FILE", str(script))
+    monkeypatch.setenv("MORPHEUS_FAKE_SCRIPT_FILE", str(script))
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
     _fake_capture(monkeypatch)
@@ -565,12 +565,12 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve
 
-    from freefall.audio import read_wav
-    from freefall.providers.fake import FakeProvider
-    from freefall.server import Hub
+    from morpheus.audio import read_wav
+    from morpheus.providers.fake import FakeProvider
+    from morpheus.server import Hub
     from PIL import Image
 
-    from freefall.server.session import HEADER
+    from morpheus.server.session import HEADER
 
     async def send(ws, kind, **data):
         await ws.send(json.dumps(dict(type=kind, data=data)))
@@ -584,7 +584,7 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     pcm, rate = read_wav(wav)
     assert rate == 24000 and len(pcm) / 2 / rate > 0.8
     planner = FakeProvider("scripted", 'press cmd+t\ndone "abrí una pestaña nueva"\n')
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("morpheus.server.session.get_provider", lambda *_: planner)
     hub = Hub(Config(provider="fake:scripted", decider="local", stt="whisper-local", stt_language="es"))
 
     async def run():
@@ -626,7 +626,7 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
 
 
 def test_live_mode_is_refused_while_voice_stays_on_the_mac():
-    from freefall.server.session import Session
+    from morpheus.server.session import Session
 
     class WS:
         sent = []
@@ -636,20 +636,20 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
 
     async def run():
         s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match="voice stays on this machine"):
             await s.live_start()
         assert s.live is None
         return WS.sent
 
     sent = asyncio.run(run())
     assert sent[-1]["type"] == "live.state" and sent[-1]["data"]["on"] is False
-    assert "Voice stays on this Mac is on" in sent[-1]["data"]["error"]
+    assert "Voice stays on this machine is on" in sent[-1]["data"]["error"]
 
 
 def test_live_refusal_names_the_speech_model_in_use():
-    """#1237: with a speech model on this Mac the "Voice stays on this Mac"
+    """#1237: with a speech model on this machine the "Voice stays on this machine"
     switch can be off, so the refusal names the model instead."""
-    from freefall.server.session import Session
+    from morpheus.server.session import Session
 
     class WS:
         def __init__(self):
@@ -669,14 +669,14 @@ def test_live_refusal_names_the_speech_model_in_use():
     last = asyncio.run(run())[-1]
     assert last["type"] == "live.state" and last["data"]["on"] is False
     assert "whisper:small" in last["data"]["error"]
-    assert "Voice stays on this Mac" not in last["data"]["error"]
+    assert "Voice stays on this machine" not in last["data"]["error"]
 
 
 def test_instant_commands_never_open_live_while_voice_stays_local():
     """Instant commands (no model) run next to the Live refusal: they take
     their own path, never create a live agent, and a live.start on the wire
     after one is still refused."""
-    from freefall.server.session import Session
+    from morpheus.server.session import Session
 
     class WS:
         sent = []
@@ -691,7 +691,7 @@ def test_instant_commands_never_open_live_while_voice_stays_local():
         assert task and s.job is not None
         await s.job  # no frame here, so it stops with a plain error; it never reaches a model
         assert s.live is None
-        with pytest.raises(ValueError, match="voice stays on this Mac"):
+        with pytest.raises(ValueError, match="voice stays on this machine"):
             await s.receive(json.dumps({"type": "live.start", "data": {}}))
         assert s.live is None
         return WS.sent
@@ -710,7 +710,7 @@ def test_translated_quick_starts_match_the_product(code):
     import re
 
     text = (I18N / f"{code}.md").read_text()
-    assert f"--stt-language {code}" in text and "Voice stays on this Mac" in text
+    assert f"--stt-language {code}" in text and "Voice stays on this machine" in text
     assert "Settings > Voice > Language >" in text and "(../voice.md)" in text and "Esc" in text
     assert "make app" in text and "dry run" in text
     request = re.search(r'--text "([^"]+)"', text).group(1)
@@ -735,9 +735,9 @@ def test_session_created_reports_whether_voice_stays_local():
     """The app says "your voice stays on this Mac" only when its brain says so."""
     from jsonschema import Draft202012Validator
 
-    from freefall.server.session import Session
+    from morpheus.server.session import Session
 
-    spec = json.loads((Path(__file__).resolve().parents[1] / "protocol" / "freefall-protocol.v1.json").read_text())
+    spec = json.loads((Path(__file__).resolve().parents[1] / "protocol" / "morpheus-protocol.v1.json").read_text())
     validator = Draft202012Validator(spec)
 
     class WS:

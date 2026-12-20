@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall.capture.ring import FrameRing
-from freefall.clock import SessionClock
-from freefall.live.agent import ACT_LINE_LIMIT, TOOLS, LiveAgent
-from freefall.live.base import LiveEvent
-from freefall.live.fake import FakeLiveBackend
+from morpheus.capture.ring import FrameRing
+from morpheus.clock import SessionClock
+from morpheus.live.agent import ACT_LINE_LIMIT, TOOLS, LiveAgent
+from morpheus.live.base import LiveEvent
+from morpheus.live.fake import FakeLiveBackend
 
 
 def recording_agent():

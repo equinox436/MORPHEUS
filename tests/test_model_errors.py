@@ -8,13 +8,13 @@ import json
 import httpx
 import pytest
 
-from freefall.brain import RunResult
-from freefall.config import Config
-from freefall.providers import _http, get_provider
-from freefall.providers.base import Message, ProviderError
-from freefall.redact import error_text
-from freefall.server.session import failure_message
-from freefall.types import Frame
+from morpheus.brain import RunResult
+from morpheus.config import Config
+from morpheus.providers import _http, get_provider
+from morpheus.providers.base import Message, ProviderError
+from morpheus.redact import error_text
+from morpheus.server.session import failure_message
+from morpheus.types import Frame
 
 import test_brain
 

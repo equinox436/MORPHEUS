@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall import audio, cli
-from freefall.config import Config
-from freefall.decide import Answer
+from morpheus import audio, cli
+from morpheus.config import Config
+from morpheus.decide import Answer
 
 SPEECH = "private speech"
 

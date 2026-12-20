@@ -10,10 +10,10 @@ import asyncio
 
 import pytest
 
-from freefall.act.executor import ExecResult
-from freefall.config import Config
-from freefall.decide import get_decider
-from freefall.point.dexter import PointResult
+from morpheus.act.executor import ExecResult
+from morpheus.config import Config
+from morpheus.decide import get_decider
+from morpheus.point.dexter import PointResult
 
 from test_brain import make
 

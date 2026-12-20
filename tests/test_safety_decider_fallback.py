@@ -22,10 +22,10 @@ import asyncio
 
 import pytest
 
-from freefall.commands import parse_line
-from freefall.decide.base import Answer
-from freefall.decide.fake import FakeDecider
-from freefall.safety.gate import SafetyGate, normalized_score
+from morpheus.commands import parse_line
+from morpheus.decide.base import Answer
+from morpheus.decide.fake import FakeDecider
+from morpheus.safety.gate import SafetyGate, normalized_score
 from brain_host import as_brain_host
 
 

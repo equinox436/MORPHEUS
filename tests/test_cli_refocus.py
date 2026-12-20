@@ -13,13 +13,13 @@ import subprocess
 
 import pytest
 
-from freefall.act import focus
-from freefall.act.focus import MacFrontApp, bring_to_front, make_front_app
-from freefall.brain import loop
-from freefall.brain.loop import TARGET_NOT_IN_FRONT, sends_keys
-from freefall.commands import parse_line
-from freefall.decide.fake import FakeDecider
-from freefall.elements import parse_table
+from morpheus.act import focus
+from morpheus.act.focus import MacFrontApp, bring_to_front, make_front_app
+from morpheus.brain import loop
+from morpheus.brain.loop import TARGET_NOT_IN_FRONT, sends_keys
+from morpheus.commands import parse_line
+from morpheus.decide.fake import FakeDecider
+from morpheus.elements import parse_table
 
 from brain_host import as_brain_host
 from test_elements import FIELD, payload

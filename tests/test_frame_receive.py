@@ -7,10 +7,10 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from freefall.capture import encode_jpeg
-from freefall.config import Config
-from freefall.privacy import FrameGuard
-from freefall.server.session import HEADER, Session
+from morpheus.capture import encode_jpeg
+from morpheus.config import Config
+from morpheus.privacy import FrameGuard
+from morpheus.server.session import HEADER, Session
 
 
 @pytest.fixture
