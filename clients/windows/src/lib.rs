@@ -25,6 +25,7 @@ pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod tray;
 pub mod uia;
 pub mod winlist;
 
@@ -73,7 +74,11 @@ pub fn main() -> i32 {
         // --fake never starts a brain: it is the Start menu entry's check
         // for one that already answers.
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
+        let mut hooks = RunHooks::fake();
+        // The tray (status icon plus a balloon for every gate decision)
+        // lives as long as the run: the hook drops with the session.
+        hooks.on_event = tray::Tray::for_run(&a).map(tray::Tray::hook);
+        runner::run_with_output(CLIENT_NAME, &a, backends, hooks, print).map_err(explain)
     } else {
         run_real(&a, print)
     };
@@ -144,6 +149,9 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token,
+        // The tray (status icon plus a balloon for every gate decision)
+        // lives as long as the run: the hook drops with the session.
+        on_event: tray::Tray::for_run(a).map(tray::Tray::hook),
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -155,6 +163,7 @@ fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<
         user_events: Box::new(Vec::new),
         consent: Some(Gate::terminal(a.yes)),
         owner_token,
+        on_event: None, // no notification area outside Windows
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

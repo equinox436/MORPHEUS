@@ -43,6 +43,13 @@ Double-click **MORPHEUS.bat** any time to open MORPHEUS. Useful commands once in
 
 Everything defaults to dry-run: `--live` posts real input only after you confirm, and Esc twice stops everything. The macOS app, MSI and AppImage build files are kept from upstream but are not built here.
 
+**No key, all local (Ollama).** With [Ollama](https://ollama.com) installed, the brain can plan with a local model and nothing leaves this machine:
+
+```powershell
+ollama pull qwen3-vl:4b-instruct                                   # one-time
+.venv\Scripts\morpheus run --provider ollama:qwen3-vl:4b-instruct --text "read my screen and say what app is open"
+```
+
 **First open of the DMG.** Morpheus is not signed with an Apple Developer ID yet, so macOS blocks the first open:
 
 1. Drag Morpheus to Applications and open it once. macOS says it cannot check it.
@@ -329,7 +336,7 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 
 ## Use it from other agents (MCP)
 
-`morpheus mcp` serves MCP over stdio. For HTTP, set `MORPHEUS_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `morpheus mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `morpheus`, use the full path from `command -v morpheus`.
+`morpheus mcp` serves MCP over stdio. For HTTP, set `MORPHEUS_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `morpheus mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `morpheus`, use the full path from `command -v morpheus` (a shell) or `where.exe morpheus` (PowerShell).
 
 Claude Code:
 
@@ -346,6 +353,12 @@ args = ["mcp"]
 ```
 
 Cursor (`.cursor/mcp.json`):
+
+```json
+{ "mcpServers": { "morpheus": { "command": "morpheus", "args": ["mcp"] } } }
+```
+
+Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`):
 
 ```json
 { "mcpServers": { "morpheus": { "command": "morpheus", "args": ["mcp"] } } }
@@ -505,6 +518,7 @@ Morpheus acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first, and so do quitting an app and closing a window or tab. Settings > Safety turns these confirmations off; quitting an app and closing a window or tab still ask.
+- **The gate shows itself on Windows.** Every confirmation the Windows client answers by itself (denied by default) pops a notification next to the tray icon: what the gate asked, and what the run's policy did with it. `--confirm approve` is the explicit opt-in that approves instead.
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.

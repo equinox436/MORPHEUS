@@ -7,6 +7,7 @@ WebSocket like the macOS app does.
 ```
 morpheus-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--confirm approve|deny]
 morpheus-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -33,6 +34,14 @@ is done, when you stopped it with Esc twice, or when there was no `--text`
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
 `--text`. The Linux client (`morpheus-linux`) shares this runner.
 
+A run with `--text` also opens a tray icon for its duration (removed when the
+run ends) and shows a Windows notification for each safety-gate decision:
+the gate's summary, and whether this run's policy approved or denied it. The
+policy is `--confirm deny` (the default, what a headless client always
+answered) or `--confirm approve` — the explicit opt-in that lets gated
+commands through, with the notification reading "auto-approved". A run
+without `--text` shows nothing.
+
 If every build script fails on Windows with `LNK1104: cannot open file
 ...build_script_build-*.exe`, the checkout path is too long: files under
 `clients\target` add about 130 characters, and the linker cannot open paths
@@ -56,6 +65,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
+| Tray, gate notifications | `Shell_NotifyIconW` (icon added for a run, balloon per gate decision, removed on exit) on a hidden window with its own message loop | `tray.rs` (balloon wording, UTF-16 truncation), core `session.rs` (`on_event` hook), `runner.rs` (`--confirm`) |
 
 Esc twice stops the session in every mode. Takeover (user input interrupting
 the agent) applies while commands run or the agent holds a key or button,
@@ -102,6 +112,10 @@ UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
+
+For the tray by eye: `cargo run -p morpheus-windows --example traycheck`
+opens the icon, fires one gate balloon (denied, the default policy) and
+stays for 15 seconds.
 
 ## Windows CI coverage
 

@@ -19,7 +19,8 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_MORPHEUS, Client, ClientConfig, UserMonitor};
+use crate::safety::ConfirmPolicy;
+use crate::session::{ANOTHER_MORPHEUS, Client, ClientConfig, EventHook, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +34,10 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// What a headless run answers `confirm.request`: Deny keeps the
+    /// upstream default; Approve is the user's explicit opt-in (`--confirm
+    /// approve`), and the Windows tray names every decision as it happens.
+    pub confirm: ConfirmPolicy,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +49,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        confirm: ConfirmPolicy::Deny,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,6 +62,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--confirm" => {
+                a.confirm = match value()?.as_str() {
+                    "approve" => ConfirmPolicy::Approve,
+                    "deny" => ConfirmPolicy::Deny,
+                    _ => return Err("--confirm is approve or deny".into()),
+                }
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -82,7 +95,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--confirm approve|deny]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -167,6 +180,9 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// What the OS layer shows the user for each event the client acts on
+    /// (the Windows tray: linked state, safety-gate decisions). None: nothing.
+    pub on_event: Option<EventHook>,
 }
 
 impl RunHooks {
@@ -178,6 +194,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            on_event: None,
         }
     }
 }
@@ -215,6 +232,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.confirm = a.confirm;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -236,6 +254,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    // The OS layer's view of the session (the Windows tray): moved onto the
+    // client, dropped with it when the run ends (the tray icon is removed).
+    c.set_event_hook(hooks.on_event.take());
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -559,6 +580,60 @@ mod tests {
         (url, handle)
     }
 
+    /// What `confirm_brain` returns: the kinds it received, and what every
+    /// `confirm.reply` said.
+    type ConfirmBrain = std::thread::JoinHandle<(Vec<String>, Vec<bool>)>;
+
+    /// A WebSocket brain that asks for one confirmation ("delete 3 files")
+    /// right after `session.created` and ends any task at once: the kinds it
+    /// received, plus what every `confirm.reply` said.
+    fn confirm_brain(created: serde_json::Value) -> (String, ConfirmBrain) {
+        use crate::protocol::{encode, ev};
+        use tungstenite::Message;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let mut kinds = Vec::new();
+            let mut approvals = Vec::new();
+            while let Ok(msg) = ws.read() {
+                match msg {
+                    Message::Text(text) => {
+                        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let kind = v["type"].as_str().unwrap_or_default().to_string();
+                        let mut replies = Vec::new();
+                        match kind.as_str() {
+                            ev::SESSION_CREATE => {
+                                replies.push(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created));
+                                let ask = serde_json::json!({
+                                    "confirm_id": "k_1", "summary": "delete 3 files", "countdown_s": 5.0
+                                });
+                                replies.push(encode(ev::CONFIRM_REQUEST, Some("s_1"), 0.1, 2, &ask));
+                            }
+                            ev::CONFIRM_REPLY => approvals.push(v["data"]["approved"].as_bool().unwrap_or(false)),
+                            ev::INPUT_TEXT_APPEND => {
+                                let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
+                                replies.push(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 3, &task));
+                            }
+                            _ => {}
+                        }
+                        kinds.push(kind);
+                        for reply in replies {
+                            ws.send(Message::text(reply)).unwrap();
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            (kinds, approvals)
+        });
+        (url, handle)
+    }
+
     fn anthropic_brain() -> serde_json::Value {
         serde_json::json!({
             "session": "s_1", "brain": "morpheus/0.2",
@@ -614,6 +689,55 @@ mod tests {
             "{out:?}"
         );
         assert!(asked.borrow().is_empty(), "nothing to consent to");
+    }
+
+    #[test]
+    fn the_confirm_policy_is_a_flag_and_the_os_layer_sees_the_gate() {
+        use std::sync::{Arc, Mutex};
+
+        // The flag itself: deny unless asked for, and nothing else parses.
+        assert_eq!(parse_args(&s(&[])).unwrap().confirm, ConfirmPolicy::Deny);
+        assert_eq!(
+            parse_args(&s(&["--confirm", "approve"])).unwrap().confirm,
+            ConfirmPolicy::Approve
+        );
+        assert_eq!(
+            parse_args(&s(&["--confirm", "deny"])).unwrap().confirm,
+            ConfirmPolicy::Deny
+        );
+        assert!(parse_args(&s(&["--confirm", "maybe"])).is_err());
+
+        // One run per policy: the brain is answered what the policy chose,
+        // the run's own log says it, and the event hook (what the Windows
+        // tray shows) saw the same request.
+        for (flag, approved) in [(&[][..], false), (&["--confirm", "approve"][..], true)] {
+            let (url, brain) = confirm_brain(anthropic_brain());
+            let mut args = vec!["--brain", url.as_str(), "--text", "hi", "--seconds", "5"];
+            args.extend_from_slice(flag);
+            let a = parse_args(&s(&args)).unwrap();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut hooks = RunHooks::fake();
+            let seen_hook = seen.clone();
+            hooks.on_event = Some(Box::new(move |e| {
+                if let BrainEvent::ConfirmRequest(r) = e {
+                    seen_hook.lock().unwrap().push(r.summary.clone());
+                }
+            }));
+            let mut out = Vec::new();
+            run_with_output("test", &a, fakes::backends(None).0, hooks, |l| out.push(l)).unwrap();
+            let (kinds, replies) = brain.join().unwrap();
+            assert_eq!(replies, [approved], "{flag:?} {out:?}");
+            assert!(
+                out.iter()
+                    .any(|l| l == &format!("log: confirm {approved}: delete 3 files")),
+                "{flag:?} {out:?}"
+            );
+            assert_eq!(&*seen.lock().unwrap(), &["delete 3 files".to_string()], "{flag:?}");
+            assert!(
+                kinds.contains(&crate::protocol::ev::CONFIRM_REPLY.to_string()),
+                "{kinds:?}"
+            );
+        }
     }
 
     #[test]

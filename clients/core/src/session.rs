@@ -119,6 +119,10 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// What the OS layer shows for each event the client acts on: the Windows
+/// tray's view of the session (linked state, every gate decision).
+pub type EventHook = Box<dyn Fn(&BrainEvent)>;
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -151,6 +155,9 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// What the OS layer shows the user for each event the client acts on
+    /// (the Windows tray: the linked state, every safety-gate decision).
+    on_event: Option<EventHook>,
 }
 
 impl<T: Transport> Client<T> {
@@ -180,7 +187,14 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            on_event: None,
         }
+    }
+
+    /// The hook for events the client acts on (fired at the top of [`handle`]):
+    /// the OS layer's view of the session, for example the Windows tray.
+    pub fn set_event_hook(&mut self, hook: Option<EventHook>) {
+        self.on_event = hook;
     }
 
     pub fn now(&self) -> f64 {
@@ -408,6 +422,11 @@ impl<T: Transport> Client<T> {
     }
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
+        // Every event the client acts on, before it is acted on: the OS layer
+        // shows the same moment (the Windows tray names each gate decision).
+        if let Some(hook) = &self.on_event {
+            hook(event);
+        }
         match event {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => {
