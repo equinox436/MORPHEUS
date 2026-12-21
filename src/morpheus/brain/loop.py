@@ -480,6 +480,12 @@ class Brain:
         self._answering = False
         self._asked_t = float("inf")
         self._answered_t = float("-inf")
+        # Pointer input seen while a terminal prompt was open (reason,
+        # keycode, at): remembered, not a takeover yet. It applies only if
+        # the answer was not yes (see _ask_terminal) — a yes is the user
+        # answering at the terminal, and the click that reached it does
+        # not cancel the line they just approved.
+        self._pointer_during_prompt: tuple[str, int | None, float] | None = None
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
@@ -551,11 +557,20 @@ class Brain:
     def interrupt(self, reason: str = "user input", keycode: int | None = None, at: float | None = None) -> None:
         """Called from the input monitor (on the loop) when the user takes
         over. `at`: time.monotonic when the key was pressed (None: now)."""
-        if reason == ANSWER_KEY and self._answers_prompt(keycode, time.monotonic() if at is None else at):
+        stamp = time.monotonic() if at is None else at
+        if reason == ANSWER_KEY and self._answers_prompt(keycode, stamp):
             # The user is typing the answer to a terminal confirmation (y,
             # Return), or its Return arrived late: not a takeover. The kill
-            # switch (Esc twice) and a mouse takeover still stop the line.
+            # switch (Esc twice) still stops the line; pointer input while
+            # the prompt is open is remembered by _ask_terminal instead.
             self._log("interrupt_ignored", reason=reason)
+            return
+        if self._answering and stamp >= self._asked_t and reason.startswith(("user mouse", "user scroll")):
+            # Clicking into the terminal to answer is pointer input too: it
+            # is not a takeover while the prompt is open. _ask_terminal
+            # applies it once the answer is in, unless the answer was yes.
+            self._pointer_during_prompt = (reason, keycode, stamp)
+            self._log("interrupt_deferred", reason=reason)
             return
         if reason.startswith("user"):
             self.takeovers += 1
@@ -1127,9 +1142,13 @@ class Brain:
 
     async def _ask_terminal(self, confirm, c: Command, v: Verdict) -> bool:
         """One terminal confirmation (the gate's, or `_ask_to_adopt`'s). While
-        it is open the keys the user types are the answer, not a takeover."""
+        it is open the keys the user types are the answer, not a takeover,
+        and pointer input is remembered until the answer lands: a yes is the
+        user answering at the terminal (the click that reached it does not
+        cancel the line), anything else applies it as the takeover it was."""
         self._answering = True
         self._asked_t = time.monotonic()
+        ok = False
         try:
             if self.front_app is not None:
                 # Every prompt records the app in front again (an approved
@@ -1149,6 +1168,12 @@ class Brain:
             if self.front_app is not None:
                 self._refocus_due = True
                 self._answered_in = None
+            pending, self._pointer_during_prompt = self._pointer_during_prompt, None
+            if pending is not None:
+                if ok:
+                    self._log("interrupt_ignored", reason=pending[0])
+                else:
+                    self.interrupt(*pending)  # declined, timed out or raised: it was a takeover
         if self.front_app is not None:
             self._answered_in = await asyncio.to_thread(self.front_app.front_pid)
         return ok

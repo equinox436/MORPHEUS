@@ -326,16 +326,17 @@ class ScriptFront(FakeFront):
 
 def ask_with_mouse(front, outcome):
     """A click is pending, a dialog D is in front, a type line asks to adopt
-    it. While the ask is open the user clicks the terminal (mouse input, a
-    takeover), then answers `outcome`: "no", "timeout" (no answer: False),
-    "raise" (Ctrl+C or EOF surfacing as an exception) or "yes"."""
+    it. The user's pointer takeover lands just before the ask opens (input
+    from while the prompt is open is the answer's own now), then `outcome`:
+    "no", "timeout" (no answer: False), "raise" (Ctrl+C or EOF surfacing as
+    an exception) or "yes"."""
     brain, sink, ks, sent_front = pending_click(front, True)
     front.front = OTHER
 
     async def confirm(cmd, verdict):
         sink.prompts.append((cmd.raw, verdict.reason))
         front.front = TERMINAL
-        brain.interrupt("user mouse_down")
+        brain.interrupt("user mouse_down", at=brain._asked_t - 1.0)
         if outcome == "timeout":
             await asyncio.sleep(0)
         if outcome == "raise":
@@ -703,8 +704,11 @@ def test_a_second_prompt_with_the_terminal_in_front_keeps_the_first_target():
     assert front.activated == [TARGET] and sent_front[-1] == TARGET
 
 
-def test_a_mouse_takeover_during_the_prompt_still_skips_without_refocusing():
-    # #168: mouse input during the prompt skips the line. No app is activated.
+def test_pointer_input_during_the_prompt_does_not_cancel_an_approved_line():
+    # #168: mouse input during the prompt used to skip the line even after
+    # a yes. Clicking into the terminal to answer is pointer input too —
+    # with a yes the line runs and refocuses to its target. A declined
+    # prompt still gets the takeover (test_stop_before_send).
     front = FakeFront()
     brain, sink, ks, sent_front = cli_brain(front)
 
@@ -715,8 +719,8 @@ def test_a_mouse_takeover_during_the_prompt_still_skips_without_refocusing():
 
     brain.gate.confirm = confirm
     t = dispatch(brain, 'type "hello"')
-    assert sink.sent == [] and t.extra["skipped"] == "interrupted"
-    assert front.activated == []
+    assert "skipped" not in t.extra
+    assert sink.sent == [('type "hello"', False)] and front.activated == [TARGET]
 
 
 def test_a_denied_line_sends_nothing_and_activates_nothing():

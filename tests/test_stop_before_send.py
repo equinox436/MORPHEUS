@@ -10,8 +10,11 @@ check. These only make stopping stricter. No model calls, no OS input.
 
 In the CLI the user answers a confirmation at the terminal, and the input
 monitor sees those keys ("user key_down"): they are the answer, not a
-takeover, so the approved line is still sent. The kill switch and a mouse
-takeover still skip it (public #327 by Theskr142 found the same case).
+takeover, so the approved line is still sent. Pointer input during the
+prompt (the click that reaches the terminal) is remembered and applies
+only when the answer is not yes; the kill switch and input from before
+the prompt opened still skip it (public #327 by Theskr142 found the
+same case).
 """
 
 import asyncio
@@ -209,7 +212,8 @@ def test_the_let_go_after_a_stop_still_runs():
 # ------------------------------------------------ the terminal confirmation
 def answer_with(holder, *reasons, stop=False):
     """A confirm hook that types its answer: the CLI monitor reports each key
-    as an interrupt while the prompt is open, then the user says yes."""
+    or pointer event as an interrupt while the prompt is open, then the user
+    says yes."""
 
     async def confirm(cmd, verdict):
         for reason in reasons:
@@ -231,17 +235,44 @@ def test_the_keys_that_answer_a_terminal_confirmation_are_not_a_takeover():
     assert not brain.interrupted.is_set() and not ks.stopped
 
 
-@pytest.mark.parametrize(
-    ("reasons", "stop"),
-    [(("user key_down",), True), (("user key_down", "user mouse_down"), False), (("user scroll",), False)],
-)
-def test_the_kill_switch_or_a_mouse_takeover_during_the_prompt_still_skips(reasons, stop):
+def test_the_kill_switch_during_the_prompt_still_skips():
     holder = {}
-    brain, gate, sink, ks = build(risk=4, confirm=answer_with(holder, *reasons, stop=stop))
+    brain, gate, sink, ks = build(risk=4, confirm=answer_with(holder, "user key_down", stop=True))
     holder["brain"] = brain
     t = dispatch(brain, "click 10 10")
     assert sink.sent == [] and t.extra["skipped"] == "interrupted"
-    assert ks.stopped if stop else brain.interrupted.is_set()
+    assert ks.stopped
+
+
+@pytest.mark.parametrize("reasons", [("user key_down", "user mouse_down"), ("user scroll",)])
+def test_pointer_input_during_the_prompt_does_not_cancel_an_approved_line(reasons):
+    # The click that reaches the terminal to answer is pointer input too:
+    # with a yes it is the user's answer, not a takeover, and the approved
+    # line is still sent (it used to be skipped, which made every CLI
+    # confirmation answered by mouse lose the line it approved).
+    holder = {}
+    brain, gate, sink, ks = build(risk=4, confirm=answer_with(holder, *reasons))
+    holder["brain"] = brain
+    t = dispatch(brain, "click 10 10")
+    assert sink.sent == [("click 10 10", False)]
+    assert "skipped" not in t.extra and t.extra["verdict"] == "allow"
+    assert not brain.interrupted.is_set() and brain.takeovers == 0
+
+
+def test_pointer_input_during_the_prompt_applies_when_the_answer_is_no():
+    # Declined (or timed out, or raised): the pointer input was a takeover
+    # after all, and the run pauses for the user after the denial.
+    holder = {}
+
+    async def confirm(cmd, verdict):
+        holder["brain"].interrupt("user mouse_down")
+        return False
+
+    brain, gate, sink, ks = build(risk=4, confirm=confirm)
+    holder["brain"] = brain
+    t = dispatch(brain, "click 10 10")
+    assert sink.sent == [] and t.extra["verdict"] == "deny"  # declined first, so no skip to record
+    assert brain.interrupted.is_set() and brain.takeovers == 1  # ...but the takeover still applies
 
 
 @pytest.mark.parametrize("clock", ["fine", "windows"])
@@ -381,6 +412,27 @@ def test_a_typed_yes_at_the_prompt_types_the_line_in_a_full_run(stop):
         assert [e.text for e in backend.posted] == ["sample"]
 
 
+def test_a_click_that_reaches_the_terminal_then_a_yes_still_sends_the_line():
+    # The CLI flow from the field: the prompt opens while another app has
+    # focus, the user clicks into the terminal (pointer input), types y and
+    # Enter — the approved line must still be sent.
+    from test_brain import make
+
+    brain, _, backend, _ = make(
+        'type "sample"\n', decider=FakeDecider({"risk": 4}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
+    )
+
+    async def confirm(cmd, verdict):
+        brain.interrupt("user mouse_down")  # clicking into the terminal to answer
+        brain.interrupt("user mouse_move")
+        return True
+
+    brain.gate.live = True
+    brain.gate.confirm = confirm
+    asyncio.run(brain.run("fill the field"))
+    assert [e.text for e in backend.posted] == ["sample"]
+
+
 # ------------------------------------------------ what a skipped line leaves behind
 def test_a_skipped_hold_or_release_leaves_the_gate_held_keys_as_they_were():
     brain, gate, sink, _ = build()
@@ -457,7 +509,10 @@ def test_a_run_whose_only_click_was_skipped_finishes_on_a_later_done():
 
     async def confirm(cmd, verdict):
         if cmd.verb == "click":
-            brain.interrupt("user mouse_down")  # a real takeover while the prompt is open
+            # A takeover from before the prompt opened: the line is skipped.
+            # (Pointer input from while the prompt is open is the answer's
+            # own now and only applies when the answer is not yes.)
+            brain.interrupt("user mouse_down", at=brain._asked_t - 1.0)
         return True
 
     brain.gate.live, brain.gate.confirm = True, confirm
