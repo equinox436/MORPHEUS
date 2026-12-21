@@ -30,10 +30,10 @@ Run from source on Windows (Python 3.11+; Rust only for the desktop client):
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev,voice]"
-.\MORPHEUS.bat            # opens the arc-reactor splash, runs morpheus doctor
+.\MORPHEUS.bat            # asks what Morpheus should do and runs it live (Enter = doctor)
 ```
 
-Double-click **MORPHEUS.bat** any time to open MORPHEUS. Useful commands once installed:
+Double-click **MORPHEUS.bat** any time and tell Morpheus what to do — the task runs live with the usual confirmations (press Enter for the health report). Useful commands once installed:
 
 ```powershell
 .venv\Scripts\morpheus run --text "show me a dry run"   # scripted demo, no key

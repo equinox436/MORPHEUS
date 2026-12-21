@@ -9,9 +9,21 @@ if "%~1"=="" goto :default
 exit /b %errorlevel%
 
 :default
+echo.
+set "TASK="
+set /p "TASK=  What should Morpheus do? (Enter = health report) "
+echo.
+if not defined TASK goto :doctor
+".venv\Scripts\morpheus.exe" run --live --text "%TASK%"
+goto :keepopen
+
+:doctor
 ".venv\Scripts\morpheus.exe" doctor
+
+:keepopen
 rem Keep the window open: double-click users must be able to read the
-rem report (pause resets errorlevel, so the real one is kept first).
+rem report or what the run did (pause resets errorlevel, so the real
+rem one is kept first).
 set "rc=%errorlevel%"
 echo.
 pause
