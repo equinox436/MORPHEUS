@@ -10,7 +10,12 @@ exit /b %errorlevel%
 
 :default
 ".venv\Scripts\morpheus.exe" doctor
-exit /b %errorlevel%
+rem Keep the window open: double-click users must be able to read the
+rem report (pause resets errorlevel, so the real one is kept first).
+set "rc=%errorlevel%"
+echo.
+pause
+exit /b %rc%
 
 :missing
 echo.
