@@ -21,7 +21,7 @@ export default function Header() {
   });
 
   return (
-    <header className="flex items-center justify-between px-2">
+    <header className="flex flex-wrap items-center justify-between gap-y-1 px-2">
       <div className="flex items-center gap-3">
         <svg viewBox="0 0 40 40" className="h-9 w-9">
           <polygon

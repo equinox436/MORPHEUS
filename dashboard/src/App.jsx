@@ -18,13 +18,13 @@ export default function App() {
   };
 
   return (
-    <div className="relative h-screen">
+    <div className="relative min-h-screen md:h-screen md:overflow-hidden">
       <div className="pointer-events-none absolute inset-0 bg-grid opacity-60" />
-      <div className="relative z-10 flex h-full flex-col gap-3 p-4">
+      <div className="relative z-10 flex min-h-screen flex-col gap-2 p-3 md:h-full md:min-h-0 md:gap-3 md:p-4">
         <Header />
-        <main className="grid min-h-0 flex-1 grid-cols-[300px_1fr_360px] gap-3">
+        <main className="grid min-h-0 flex-1 grid-cols-1 gap-2 md:grid-cols-[240px_1fr_280px] md:gap-3 xl:grid-cols-[300px_1fr_360px]">
           <LeftPanel />
-          <div className="relative min-h-0">
+          <div className="relative min-h-[280px] min-w-0 md:min-h-0">
             <Hologram />
           </div>
           <RightPanel messages={messages} />

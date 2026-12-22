@@ -5,7 +5,7 @@ function HandSkeleton() {
   return (
     <svg
       viewBox="0 0 160 120"
-      className="h-16 w-28"
+      className="h-14 w-20 xl:h-16 xl:w-28"
       style={{ filter: "drop-shadow(0 0 5px rgba(0,229,255,0.6))" }}
       aria-hidden
     >
@@ -78,14 +78,14 @@ export default function BottomBar({ onSend }) {
   };
 
   return (
-    <footer className="grid grid-cols-[300px_1fr_360px] items-end gap-3">
-      <section className="panel p-3">
+    <footer className="grid grid-cols-1 items-end gap-2 md:grid-cols-[240px_1fr_280px] md:gap-3 xl:grid-cols-[300px_1fr_360px]">
+      <section className="panel p-2.5">
         <SectionTitle>Hand Recognition</SectionTitle>
         <div className="flex items-center gap-3">
           <div className="rounded-lg border border-white/10 bg-black/40 p-1">
             <HandSkeleton />
           </div>
-          <div className="text-[10px] leading-relaxed tracking-[0.15em] text-white/40 uppercase">
+          <div className="text-[9px] leading-relaxed tracking-[0.15em] text-white/40 uppercase xl:text-[10px]">
             Camera feed
             <br />
             Phase 3 · MediaPipe
@@ -95,7 +95,7 @@ export default function BottomBar({ onSend }) {
 
       <form
         onSubmit={submit}
-        className="flex items-center gap-3 rounded-full border border-white/12 bg-white/5 px-4 py-2.5"
+        className="flex items-center gap-3 rounded-full border border-white/12 bg-white/5 px-4 py-2"
       >
         <svg
           viewBox="0 0 24 24"

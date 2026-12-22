@@ -130,10 +130,10 @@ export default function Hologram() {
     <div className="absolute inset-0 overflow-hidden rounded-2xl bg-[radial-gradient(circle_at_center,rgba(0,229,255,0.07),transparent_60%)]">
       <div ref={mountRef} className="absolute inset-0" />
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-        <h1 className="font-display text-[clamp(1.6rem,4vw,3.2rem)] tracking-[0.35em] glow">
+        <h1 className="font-display text-[clamp(1rem,3vw,3.2rem)] tracking-[0.35em] glow">
           MORPHEUS
         </h1>
-        <p className="mt-4 text-[10px] tracking-[0.6em] text-hud/60 uppercase">
+        <p className="mt-4 text-[9px] tracking-[0.35em] text-hud/60 uppercase xl:text-[10px] xl:tracking-[0.6em]">
           Neural Interface Active
         </p>
       </div>
