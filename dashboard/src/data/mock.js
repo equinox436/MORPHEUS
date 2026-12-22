@@ -43,9 +43,3 @@ export const events = [
   { time: "15:00", title: "Project Review", color: "#00e5ff" },
   { time: "18:30", title: "Gym Session", color: "#a29bfe" },
 ];
-
-export const reminders = [
-  { id: 1, text: "Review dashboard layout", done: false },
-  { id: 2, text: "Call with client", done: true },
-  { id: 3, text: "Push morpheus-rebrand branch", done: false },
-];

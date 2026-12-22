@@ -1284,6 +1284,19 @@ def cmd_run(args) -> int:
         return 2
 
 
+def cmd_dashboard(args) -> int:
+    from .dashboard import serve_dashboard
+
+    cfg = _config_from_args(args)
+    return serve_dashboard(
+        cfg,
+        port=args.port,
+        open_browser=not args.no_open,
+        dist=args.dist,
+        dry_run=args.dry_run,
+    )
+
+
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
     from .brain import timing_table
@@ -1593,6 +1606,13 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+    dashboard = sub.add_parser("dashboard", help="web dashboard: plan tasks (text or speech) and watch them run")
+    dashboard.add_argument("--config", help="TOML config path")
+    dashboard.add_argument("--port", type=int, default=8766, help="port to serve on (default 8766)")
+    dashboard.add_argument("--no-open", action="store_true", help="do not open the browser")
+    dashboard.add_argument("--dist", help="built dashboard directory (default: dashboard/dist)")
+    dashboard.add_argument("--dry-run", action="store_true", help="plan tasks without injecting input")
+    dashboard.set_defaults(func=cmd_dashboard)
     return p
 
 

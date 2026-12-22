@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import SectionTitle from "./SectionTitle.jsx";
 
 function HandSkeleton() {
@@ -51,31 +51,64 @@ function HandSkeleton() {
   );
 }
 
-function Chip({ label, value, accent = false }) {
-  return (
-    <div className="flex flex-col items-center gap-0.5">
-      <span className="text-[10px] tracking-[0.2em] text-white/40 uppercase">
-        {label}
-      </span>
-      <span
-        className={`font-display text-xs ${accent ? "text-hud" : "text-white/85"}`}
-      >
-        {value}
-      </span>
-    </div>
-  );
-}
-
-export default function BottomBar({ onSend }) {
+export default function BottomBar({
+  onSend,
+  onAddTask,
+  tasks,
+  runningId,
+  taskError,
+  apiUp,
+}) {
   const [text, setText] = useState("");
+  const [taskText, setTaskText] = useState("");
+  const [listening, setListening] = useState(false);
+  const recRef = useRef(null);
 
-  const submit = (e) => {
+  const sendCommand = (e) => {
     e.preventDefault();
     const t = text.trim();
     if (!t) return;
     onSend(t);
     setText("");
   };
+
+  const addTask = async (e) => {
+    e.preventDefault();
+    const t = taskText.trim();
+    if (!t) return;
+    const ok = await onAddTask(t);
+    if (ok) setTaskText("");
+  };
+
+  const toggleMic = () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return;
+    if (listening) {
+      recRef.current?.stop();
+      return;
+    }
+    const rec = new SR();
+    rec.lang = "en-US";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (ev) => {
+      let out = "";
+      for (const r of ev.results) out += r[0].transcript;
+      setTaskText(out);
+    };
+    rec.onend = () => setListening(false);
+    rec.onerror = () => setListening(false);
+    recRef.current = rec;
+    try {
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+    }
+  };
+
+  const running = tasks.find((t) => t.id === runningId);
+  const waiting = tasks.filter((t) => t.status === "queued").length;
 
   return (
     <footer className="grid grid-cols-1 items-end gap-2 md:grid-cols-[240px_1fr_280px] md:gap-3 xl:grid-cols-[300px_1fr_360px]">
@@ -94,7 +127,7 @@ export default function BottomBar({ onSend }) {
       </section>
 
       <form
-        onSubmit={submit}
+        onSubmit={sendCommand}
         className="flex items-center gap-3 rounded-full border border-white/12 bg-white/5 px-4 py-2"
       >
         <svg
@@ -136,11 +169,79 @@ export default function BottomBar({ onSend }) {
         </button>
       </form>
 
-      <div className="panel flex items-center justify-around px-4 py-3">
-        <Chip label="Battery" value="87%" />
-        <Chip label="Temp" value="45°C" />
-        <Chip label="Network" value="Active" accent />
-      </div>
+      <section className="panel p-2.5">
+        <SectionTitle>Task Planning</SectionTitle>
+        <form onSubmit={addTask} className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleMic}
+            aria-label="Speak a task"
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors ${
+              listening
+                ? "animate-pulse border-hud bg-hud/20 text-hud"
+                : "border-white/15 bg-white/5 text-white/60 hover:text-hud"
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="h-4 w-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              aria-hidden
+            >
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5 11a7 7 0 0 0 14 0" />
+              <path d="M12 18v3" />
+            </svg>
+          </button>
+          <input
+            value={taskText}
+            onChange={(e) => setTaskText(e.target.value)}
+            placeholder={listening ? "Listening…" : "Add a task — type or speak…"}
+            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-white/30"
+          />
+          <button
+            type="submit"
+            aria-label="Queue task"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-hud/15 text-hud transition-colors hover:bg-hud/30"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="h-4 w-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden
+            >
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+        </form>
+        <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden text-[10px] leading-tight">
+          {!apiUp && (
+            <span className="truncate text-white/35">
+              API offline — run morpheus dashboard
+            </span>
+          )}
+          {apiUp && running && (
+            <>
+              <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-hud" />
+              <span className="truncate text-hud">RUNNING · {running.title}</span>
+            </>
+          )}
+          {apiUp && !running && taskError && (
+            <span className="truncate text-amber-400">⚠ {taskError}</span>
+          )}
+          {apiUp && !running && !taskError && (
+            <span className="truncate text-white/40">
+              {waiting} waiting · type or speak to queue one
+            </span>
+          )}
+        </div>
+      </section>
     </footer>
   );
 }

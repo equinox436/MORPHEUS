@@ -1,20 +1,84 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import SectionTitle from "./SectionTitle.jsx";
-import { events, reminders } from "../data/mock.js";
+import { events } from "../data/mock.js";
 
-export default function RightPanel({ messages }) {
+function TaskRow({ task, running, onStatus, onRun, onDelete }) {
+  const done = task.status === "done";
+  return (
+    <li className="group flex items-center gap-3 text-sm">
+      <button
+        type="button"
+        onClick={() => onStatus(task.id, done ? "queued" : "done")}
+        aria-label={done ? "Mark as left" : "Mark as done"}
+        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] transition-colors ${
+          done
+            ? "border-hud bg-hud/20 text-hud"
+            : "border-white/30 text-transparent hover:border-hud/60"
+        }`}
+      >
+        ✓
+      </button>
+      <span
+        className={`min-w-0 flex-1 truncate ${
+          done ? "text-white/40 line-through" : "text-white/85"
+        }`}
+        title={task.title}
+      >
+        {task.title}
+      </span>
+      <span className="flex shrink-0 items-center gap-2">
+        {running && (
+          <span className="animate-pulse text-[9px] tracking-widest text-hud">
+            RUNNING
+          </span>
+        )}
+        {!running && !done && (
+          <button
+            type="button"
+            onClick={() => onRun(task.id)}
+            aria-label="Run now"
+            className="text-[10px] text-white/30 opacity-0 transition-opacity group-hover:opacity-100 hover:text-hud"
+          >
+            ▶
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => onDelete(task.id)}
+          aria-label="Delete task"
+          className="text-xs text-white/30 opacity-0 transition-opacity group-hover:opacity-100 hover:text-white"
+        >
+          ×
+        </button>
+      </span>
+    </li>
+  );
+}
+
+export default function RightPanel({
+  messages,
+  tasks,
+  runningId,
+  onStatus,
+  onRun,
+  onDelete,
+  onClear,
+}) {
   const listRef = useRef(null);
-  const [items, setItems] = useState(reminders);
 
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
-  const toggle = (id) =>
-    setItems((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, done: !r.done } : r)),
-    );
+  const pending = tasks.filter((t) => t.status !== "done");
+  const done = tasks.filter((t) => t.status === "done");
+  const ordered = [
+    ...pending.filter((t) => t.id === runningId),
+    ...pending.filter((t) => t.id !== runningId),
+    ...done,
+  ];
+  const hasQueued = tasks.some((t) => t.status === "queued");
 
   return (
     <div className="flex min-h-0 flex-col gap-3">
@@ -24,10 +88,7 @@ export default function RightPanel({ messages }) {
           {messages.map((m, i) => {
             const mine = m.from === "You";
             return (
-              <div
-                key={i}
-                className={`max-w-[88%] ${mine ? "ml-auto" : ""}`}
-              >
+              <div key={i} className={`max-w-[88%] ${mine ? "ml-auto" : ""}`}>
                 <div
                   className={`mb-1 text-[10px] font-semibold tracking-[0.2em] ${
                     mine ? "text-right text-white/40" : "text-hud"
@@ -69,35 +130,50 @@ export default function RightPanel({ messages }) {
       </section>
 
       <section className="panel p-4">
-        <SectionTitle>Reminders</SectionTitle>
-        <ul className="space-y-2.5">
-          {items.map((r) => (
-            <li key={r.id}>
-              <button
-                type="button"
-                onClick={() => toggle(r.id)}
-                className="flex w-full items-center gap-3 text-left text-sm"
-              >
-                <span
-                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
-                    r.done
-                      ? "border-hud bg-hud/20 text-hud"
-                      : "border-white/30 text-transparent"
-                  }`}
+        <SectionTitle
+          action={
+            <span className="flex shrink-0 gap-2">
+              {hasQueued && (
+                <button
+                  type="button"
+                  onClick={() => onClear("queued")}
+                  className="text-[9px] tracking-wider text-white/35 uppercase transition-colors hover:text-hud"
                 >
-                  ✓
-                </span>
-                <span
-                  className={
-                    r.done ? "text-white/40 line-through" : "text-white/85"
-                  }
+                  clear queued
+                </button>
+              )}
+              {done.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onClear("done")}
+                  className="text-[9px] tracking-wider text-white/35 uppercase transition-colors hover:text-hud"
                 >
-                  {r.text}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+                  clear done
+                </button>
+              )}
+            </span>
+          }
+        >
+          Reminders
+        </SectionTitle>
+        {ordered.length === 0 ? (
+          <p className="text-sm text-white/40">
+            No tasks yet — plan one on the bottom right.
+          </p>
+        ) : (
+          <ul className="max-h-[184px] space-y-2.5 overflow-y-auto pr-1">
+            {ordered.map((t) => (
+              <TaskRow
+                key={t.id}
+                task={t}
+                running={t.id === runningId}
+                onStatus={onStatus}
+                onRun={onRun}
+                onDelete={onDelete}
+              />
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );

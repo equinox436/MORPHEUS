@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Header from "./components/Header.jsx";
 import LeftPanel from "./components/LeftPanel.jsx";
 import Hologram from "./components/Hologram.jsx";
@@ -6,8 +6,90 @@ import RightPanel from "./components/RightPanel.jsx";
 import BottomBar from "./components/BottomBar.jsx";
 import { conversation, replies } from "./data/mock.js";
 
+async function api(path, options) {
+  const res = await fetch(path, options);
+  return res.ok ? res.json() : null;
+}
+
 export default function App() {
   const [messages, setMessages] = useState(conversation);
+  const [tasks, setTasks] = useState([]);
+  const [runningId, setRunningId] = useState(null);
+  const [taskError, setTaskError] = useState(null);
+  const [apiUp, setApiUp] = useState(false);
+
+  const refreshTasks = useCallback(async () => {
+    try {
+      const data = await api("/api/tasks");
+      if (!data) return;
+      setTasks(data.tasks);
+      setRunningId(data.running);
+      setTaskError(data.error);
+      setApiUp(true);
+    } catch {
+      // No sidecar (vite-only dev): keep the last snapshot, show API offline.
+      setApiUp(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshTasks();
+    const t = setInterval(refreshTasks, 2500);
+    return () => clearInterval(t);
+  }, [refreshTasks]);
+
+  const addTask = useCallback(
+    async (text) => {
+      const data = await api("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      refreshTasks();
+      return !!data;
+    },
+    [refreshTasks],
+  );
+
+  const setTaskStatus = useCallback(
+    async (id, status) => {
+      await api(`/api/tasks/${id}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      refreshTasks();
+    },
+    [refreshTasks],
+  );
+
+  const runTask = useCallback(
+    async (id) => {
+      await api(`/api/tasks/${id}/run`, { method: "POST" });
+      refreshTasks();
+    },
+    [refreshTasks],
+  );
+
+  const deleteTask = useCallback(
+    async (id) => {
+      await api(`/api/tasks/${id}`, { method: "DELETE" });
+      refreshTasks();
+    },
+    [refreshTasks],
+  );
+
+  const clearTasks = useCallback(
+    async (status) => {
+      await api("/api/tasks/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      refreshTasks();
+    },
+    [refreshTasks],
+  );
 
   const send = (text) => {
     setMessages((m) => [...m, { from: "You", text }]);
@@ -27,9 +109,24 @@ export default function App() {
           <div className="relative min-h-[280px] min-w-0 md:min-h-0">
             <Hologram />
           </div>
-          <RightPanel messages={messages} />
+          <RightPanel
+            messages={messages}
+            tasks={tasks}
+            runningId={runningId}
+            onStatus={setTaskStatus}
+            onRun={runTask}
+            onDelete={deleteTask}
+            onClear={clearTasks}
+          />
         </main>
-        <BottomBar onSend={send} />
+        <BottomBar
+          onSend={send}
+          onAddTask={addTask}
+          tasks={tasks}
+          runningId={runningId}
+          taskError={taskError}
+          apiUp={apiUp}
+        />
       </div>
     </div>
   );
