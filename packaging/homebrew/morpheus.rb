@@ -10,7 +10,7 @@ cask "morpheus" do
       verified: "github.com/equinox436/MORPHEUS/"
   name "Morpheus"
   desc "Open-source voice and screen agent that clicks and types in your apps"
-  homepage "https://morpheus.run/"
+  homepage "https://equinox436.github.io/MORPHEUS/"
 
   livecheck do
     url :url
