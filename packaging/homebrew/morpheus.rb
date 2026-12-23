@@ -6,8 +6,8 @@ cask "morpheus" do
   version "0.0.0"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
-  url "https://github.com/walidboulanouar/morpheus/releases/download/v#{version}/Morpheus-macOS.dmg",
-      verified: "github.com/walidboulanouar/morpheus/"
+  url "https://github.com/equinox436/MORPHEUS/releases/download/v#{version}/Morpheus-macOS.dmg",
+      verified: "github.com/equinox436/MORPHEUS/"
   name "Morpheus"
   desc "Open-source voice and screen agent that clicks and types in your apps"
   homepage "https://morpheus.run/"

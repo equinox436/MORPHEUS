@@ -66,9 +66,9 @@ You can ask an AI coding agent to install Morpheus. The agent can download and b
 Steps for the agent:
 
 ```bash
-curl -fsSL https://walidboulanouar.github.io/morpheus/install.sh | sh      # checks the SHA-256, installs Morpheus.app, opens it
+curl -fsSL https://equinox436.github.io/MORPHEUS/install.sh | sh      # checks the SHA-256, installs Morpheus.app, opens it
 # or, from source:
-git clone https://github.com/walidboulanouar/morpheus && cd morpheus && make app && open app/build/Morpheus.app
+git clone https://github.com/equinox436/MORPHEUS && cd morpheus && make app && open app/build/Morpheus.app
 ```
 
 Steps for you, in the Morpheus window that opens:
@@ -552,7 +552,7 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **The app says it cannot find its brain.** Run `make app` in the Morpheus folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Yes, in preview. Next to the Mac app, v0.3.0 ships a Windows installer (an MSI, not signed yet) and a Linux AppImage (X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/morpheus/releases/latest). On both, nothing is captured or sent before you agree to the services named. Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** Yes, in preview. Next to the Mac app, v0.3.0 ships a Windows installer (an MSI, not signed yet) and a Linux AppImage (X11 and Wayland), on the [releases page](https://github.com/equinox436/MORPHEUS/releases/latest). On both, nothing is captured or sent before you agree to the services named. Both still need more testing on real machines, so expect rough edges and please report what you find.
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported, and not tested; Morpheus says so plainly instead of failing. `Morpheus-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Morpheus does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 

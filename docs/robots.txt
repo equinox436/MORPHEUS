@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://walidboulanouar.github.io/morpheus/sitemap.xml
+Sitemap: https://equinox436.github.io/MORPHEUS/sitemap.xml

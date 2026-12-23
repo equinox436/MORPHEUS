@@ -1,10 +1,10 @@
 #!/bin/sh
 # Install Morpheus, the open-source voice and screen agent, in one line:
 #
-#   curl -fsSL https://walidboulanouar.github.io/morpheus/install.sh | sh
+#   curl -fsSL https://equinox436.github.io/MORPHEUS/install.sh | sh
 #
 # macOS 14+: downloads Morpheus-macOS.dmg from the latest release of
-# https://github.com/walidboulanouar/morpheus, checks it against SHA256SUMS from the same release, copies
+# https://github.com/equinox436/MORPHEUS, checks it against SHA256SUMS from the same release, copies
 # Morpheus.app to /Applications (or ~/Applications when /Applications is not
 # writable), clears the download quarantine flag on that app only, and opens it.
 # Linux: puts the AppImage in ~/.local/bin/morpheus after the same check.
@@ -20,7 +20,7 @@
 #   MORPHEUS_OS, MORPHEUS_ARCH   override uname (tests)
 set -eu
 
-REPO='walidboulanouar/morpheus'
+REPO='equinox436/MORPHEUS'
 DMG_NAME=Morpheus-macOS.dmg
 APPIMAGE_NAME=Morpheus-linux-x86_64.AppImage
 MSI_NAME=Morpheus-windows-x64.msi
