@@ -477,73 +477,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
-name = "morpheus-client-core"
-version = "0.3.0"
-dependencies = [
- "morpheus-protocol",
- "getrandom",
- "serde",
- "serde_json",
- "tungstenite",
-]
-
-[[package]]
-name = "morpheus-gate"
-version = "0.3.0"
-dependencies = [
- "fancy-regex",
- "morpheus-lines",
- "morpheus-pycompat",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "morpheus-lines"
-version = "0.3.0"
-dependencies = [
- "morpheus-pycompat",
- "serde_json",
-]
-
-[[package]]
-name = "morpheus-linux"
-version = "0.3.0"
-dependencies = [
- "morpheus-client-core",
- "jpeg-encoder",
- "pipewire",
- "serde",
- "serde_json",
- "x11rb",
- "zbus",
-]
-
-[[package]]
-name = "morpheus-protocol"
-version = "0.3.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "morpheus-pycompat"
-version = "0.3.0"
-dependencies = [
- "fancy-regex",
-]
-
-[[package]]
-name = "morpheus-windows"
-version = "0.3.0"
-dependencies = [
- "morpheus-client-core",
- "windows",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -781,6 +714,73 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "morpheus-client-core"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "morpheus-protocol",
+ "serde",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
+name = "morpheus-gate"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex",
+ "morpheus-lines",
+ "morpheus-pycompat",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "morpheus-lines"
+version = "0.1.0"
+dependencies = [
+ "morpheus-pycompat",
+ "serde_json",
+]
+
+[[package]]
+name = "morpheus-linux"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "morpheus-client-core",
+ "pipewire",
+ "serde",
+ "serde_json",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
+name = "morpheus-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "morpheus-pycompat"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex",
+]
+
+[[package]]
+name = "morpheus-windows"
+version = "0.1.0"
+dependencies = [
+ "morpheus-client-core",
+ "windows",
+]
 
 [[package]]
 name = "nix"
