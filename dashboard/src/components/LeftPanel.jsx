@@ -8,7 +8,22 @@ function greeting() {
   return "Good Evening";
 }
 
-export default function LeftPanel() {
+export default function LeftPanel({ stats, configRows }) {
+  // Mock values render until the sidecar's /api/stats and /api/config land.
+  const live = stats != null && stats.available !== false;
+  const bars = live
+    ? [
+        { label: "CPU", value: Math.round(stats.cpu) },
+        { label: "RAM", value: Math.round(stats.ram) },
+        ...(stats.battery == null ? [] : [{ label: "Battery", value: Math.round(stats.battery) }]),
+      ]
+    : systemStats;
+  const network = live
+    ? `${stats.online ? "Connected" : "Disconnected"}${stats.net_mbps == null ? "" : ` · ↓${stats.net_mbps} Mbps`}`
+    : "Connected";
+  const temperature = live ? (stats.temp_c == null ? null : `${stats.temp_c}°C`) : "38°C";
+  const rows = configRows ?? aiConfig;
+
   return (
     <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1">
       <section className="panel p-3.5">
@@ -22,7 +37,7 @@ export default function LeftPanel() {
         <SectionTitle>System Status</SectionTitle>
         <div className="space-y-2">
           <div className="grid grid-cols-1 gap-x-4 gap-y-2 [@media(max-height:760px)]:grid-cols-2">
-            {systemStats.map((s) => (
+            {bars.map((s) => (
               <div key={s.label}>
                 <div className="mb-0.5 flex justify-between text-[13px]">
                   <span className="text-white/70">{s.label}</span>
@@ -42,12 +57,20 @@ export default function LeftPanel() {
           <div className="space-y-1 border-t border-white/10 pt-2 text-[13px]">
             <div className="flex justify-between">
               <span className="text-white/50">Network</span>
-              <span className="text-emerald-400">Connected</span>
+              <span
+                className={
+                  live && !stats.online ? "text-red-400" : "text-emerald-400"
+                }
+              >
+                {network}
+              </span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-white/50">Temperature</span>
-              <span>38°C</span>
-            </div>
+            {temperature != null && (
+              <div className="flex justify-between">
+                <span className="text-white/50">Temperature</span>
+                <span>{temperature}</span>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -55,7 +78,7 @@ export default function LeftPanel() {
       <section className="panel p-3.5">
         <SectionTitle>AI Configuration</SectionTitle>
         <dl className="space-y-1.5 text-[13px]">
-          {aiConfig.map((r) => (
+          {rows.map((r) => (
             <div key={r.label} className="flex justify-between gap-3">
               <dt className="text-white/50">{r.label}</dt>
               <dd className="text-right text-white/90">{r.value}</dd>

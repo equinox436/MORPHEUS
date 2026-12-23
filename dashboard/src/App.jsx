@@ -4,7 +4,6 @@ import LeftPanel from "./components/LeftPanel.jsx";
 import Hologram from "./components/Hologram.jsx";
 import RightPanel from "./components/RightPanel.jsx";
 import BottomBar from "./components/BottomBar.jsx";
-import { conversation, replies } from "./data/mock.js";
 
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -12,11 +11,13 @@ async function api(path, options) {
 }
 
 export default function App() {
-  const [messages, setMessages] = useState(conversation);
+  const [messages, setMessages] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [runningId, setRunningId] = useState(null);
   const [taskError, setTaskError] = useState(null);
   const [apiUp, setApiUp] = useState(false);
+  const [stats, setStats] = useState(null);
+  const [configRows, setConfigRows] = useState(null);
 
   const refreshTasks = useCallback(async () => {
     try {
@@ -26,6 +27,8 @@ export default function App() {
       setRunningId(data.running);
       setTaskError(data.error);
       setApiUp(true);
+      const conv = await api("/api/conversation");
+      if (conv) setMessages(conv.messages);
     } catch {
       // No sidecar (vite-only dev): keep the last snapshot, show API offline.
       setApiUp(false);
@@ -37,6 +40,25 @@ export default function App() {
     const t = setInterval(refreshTasks, 2500);
     return () => clearInterval(t);
   }, [refreshTasks]);
+
+  const refreshStats = useCallback(async () => {
+    try {
+      const data = await api("/api/stats");
+      if (data) setStats(data);
+      // Config rides the same poll: a fetch missed while the sidecar was
+      // restarting heals on the next tick instead of staying mock forever.
+      const cfgData = await api("/api/config");
+      if (cfgData) setConfigRows(cfgData.rows);
+    } catch {
+      // Sidecar gone: keep the last snapshot.
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshStats();
+    const t = setInterval(refreshStats, 4000);
+    return () => clearInterval(t);
+  }, [refreshStats]);
 
   const addTask = useCallback(
     async (text) => {
@@ -91,12 +113,10 @@ export default function App() {
     [refreshTasks],
   );
 
+  // The command bar queues the command as a task; the runner executes it
+  // and the transcript lands in the conversation via /api/conversation.
   const send = (text) => {
-    setMessages((m) => [...m, { from: "You", text }]);
-    setTimeout(() => {
-      const reply = replies[Math.floor(Math.random() * replies.length)];
-      setMessages((m) => [...m, { from: "MORPHEUS", text: reply }]);
-    }, 700);
+    addTask(text);
   };
 
   return (
@@ -105,7 +125,7 @@ export default function App() {
       <div className="relative z-10 flex min-h-screen flex-col gap-2 p-3 md:h-full md:min-h-0 md:gap-3 md:p-4">
         <Header />
         <main className="grid min-h-0 flex-1 grid-cols-1 gap-2 md:grid-cols-[240px_1fr_280px] md:gap-3 xl:grid-cols-[300px_1fr_360px]">
-          <LeftPanel />
+          <LeftPanel stats={stats} configRows={configRows} />
           <div className="relative min-h-[280px] min-w-0 md:min-h-0">
             <Hologram />
           </div>

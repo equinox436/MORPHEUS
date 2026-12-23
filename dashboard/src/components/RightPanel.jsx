@@ -85,6 +85,11 @@ export default function RightPanel({
       <section className="panel flex min-h-0 flex-1 flex-col p-4">
         <SectionTitle>Conversation</SectionTitle>
         <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+          {messages.length === 0 && (
+            <p className="text-sm text-white/40">
+              Send or speak a command below — the exchange appears here.
+            </p>
+          )}
           {messages.map((m, i) => {
             const mine = m.from === "You";
             return (

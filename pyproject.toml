@@ -63,6 +63,9 @@ dependencies = [
   "msgpack==1.2.4",
   "pillow==13.0.0",
   "mss==10.2.0",
+  # Dashboard sidecar: CPU/RAM/battery/network readings for the System
+  # Status card (src/morpheus/dashboard.py).
+  "psutil==7.2.2",
   "pyobjc-core==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-Quartz==13.1; sys_platform == 'darwin'",
@@ -94,6 +97,7 @@ local-stt = [
   "coloredlogs==15.0.1; python_version >= '3.12' and python_version < '3.14'",
   "humanfriendly==10.1; python_version >= '3.12' and python_version < '3.14'",
   "packaging==26.4; python_version >= '3.12' and python_version < '3.14'",
+  
 ]
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",

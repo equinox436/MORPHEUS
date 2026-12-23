@@ -80,6 +80,8 @@ export default function BottomBar({
     if (ok) setTaskText("");
   };
 
+  // Voice lives on the command bar only: speak a command, MORPHEUS runs it.
+  // The Task Planning card is typing-only.
   const toggleMic = () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
@@ -94,7 +96,7 @@ export default function BottomBar({
     rec.onresult = (ev) => {
       let out = "";
       for (const r of ev.results) out += r[0].transcript;
-      setTaskText(out);
+      setText(out);
     };
     rec.onend = () => setListening(false);
     rec.onerror = () => setListening(false);
@@ -108,7 +110,9 @@ export default function BottomBar({
   };
 
   const running = tasks.find((t) => t.id === runningId);
-  const waiting = tasks.filter((t) => t.status === "queued").length;
+  // Everything not done and not currently running still waits its turn —
+  // the store's first task sits "active" before the runner picks it up.
+  const waiting = tasks.filter((t) => t.status !== "done" && t.id !== runningId).length;
 
   return (
     <footer className="grid grid-cols-1 items-end gap-2 md:grid-cols-[240px_1fr_280px] md:gap-3 xl:grid-cols-[300px_1fr_360px]">
@@ -130,23 +134,32 @@ export default function BottomBar({
         onSubmit={sendCommand}
         className="flex items-center gap-3 rounded-full border border-white/12 bg-white/5 px-4 py-2"
       >
-        <svg
-          viewBox="0 0 24 24"
-          className="h-4 w-4 shrink-0 text-hud"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          aria-hidden
+        <button
+          type="button"
+          onClick={toggleMic}
+          aria-label="Speak a command"
+          className={`flex shrink-0 transition-colors ${
+            listening ? "animate-pulse text-hud" : "text-hud/80 hover:text-hud"
+          }`}
         >
-          <rect x="9" y="3" width="6" height="11" rx="3" />
-          <path d="M5 11a7 7 0 0 0 14 0" />
-          <path d="M12 18v3" />
-        </svg>
+          <svg
+            viewBox="0 0 24 24"
+            className="h-4 w-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            aria-hidden
+          >
+            <rect x="9" y="3" width="6" height="11" rx="3" />
+            <path d="M5 11a7 7 0 0 0 14 0" />
+            <path d="M12 18v3" />
+          </svg>
+        </button>
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Type your command…"
+          placeholder={listening ? "Listening…" : "Type your command…"}
           className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-white/30"
         />
         <button
@@ -172,34 +185,10 @@ export default function BottomBar({
       <section className="panel p-2.5">
         <SectionTitle>Task Planning</SectionTitle>
         <form onSubmit={addTask} className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleMic}
-            aria-label="Speak a task"
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors ${
-              listening
-                ? "animate-pulse border-hud bg-hud/20 text-hud"
-                : "border-white/15 bg-white/5 text-white/60 hover:text-hud"
-            }`}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="h-4 w-4"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              aria-hidden
-            >
-              <rect x="9" y="3" width="6" height="11" rx="3" />
-              <path d="M5 11a7 7 0 0 0 14 0" />
-              <path d="M12 18v3" />
-            </svg>
-          </button>
           <input
             value={taskText}
             onChange={(e) => setTaskText(e.target.value)}
-            placeholder={listening ? "Listening…" : "Add a task — type or speak…"}
+            placeholder="Add a task…"
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-white/30"
           />
           <button
@@ -237,7 +226,7 @@ export default function BottomBar({
           )}
           {apiUp && !running && !taskError && (
             <span className="truncate text-white/40">
-              {waiting} waiting · type or speak to queue one
+              {waiting} waiting · type a task to queue one
             </span>
           )}
         </div>

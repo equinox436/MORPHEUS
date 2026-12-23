@@ -15,28 +15,6 @@ export const aiConfig = [
   { label: "Mode", value: "Local · Offline" },
 ];
 
-export const conversation = [
-  {
-    from: "MORPHEUS",
-    text: "Good evening. All systems are online — what shall I do?",
-  },
-  {
-    from: "You",
-    text: "Open Notepad and write: my name is claud",
-  },
-  {
-    from: "MORPHEUS",
-    text: 'Notepad opened. Text written: "my name is claud". Done.',
-  },
-];
-
-export const replies = [
-  "Processing… done.",
-  "Command received — executing now.",
-  "Understood. All systems nominal.",
-  "On it.",
-];
-
 export const events = [
   { time: "09:00", title: "Team Meeting", color: "#ff5f6d" },
   { time: "12:30", title: "Lunch Break", color: "#ffc371" },
