@@ -4,7 +4,7 @@
 
 Repository: https://github.com/equinox436/MORPHEUS
 Website: https://equinox436.github.io/MORPHEUS/
-Latest release: https://github.com/equinox436/MORPHEUS/releases/tag/v0.3.0
+Latest release: https://github.com/walidboulanouar/freefall/releases/tag/v0.3.0
 License: MIT
 
 ## Facts (as of 17 Dec 2026)
