@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -1073,6 +1074,15 @@ async def _run_async(args, cfg: Config) -> int:
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
+        # Small talk answers itself: no model call, no screenshot, no typing
+        # into whatever window has focus (a weak planner reads "hello there"
+        # as "type this somewhere"). An explicit --provider keeps the full
+        # loop — fake:demo exercises it on purpose.
+        if not args.provider and (reply := _smalltalk_reply(task_text)):
+            out(f"task: {task_text}")
+            out(f'say: "{reply}"')
+            out("result: done after 0 turn(s), 0 command(s): small talk")
+            return 0
         # The database outlives this process. A new request owns its notes,
         # even if a previous command left an unfinished task active.
         request = tasks.add(task_text, activate=True)
@@ -1122,6 +1132,36 @@ async def _run_async(args, cfg: Config) -> int:
     tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
+
+
+_SMALLTALK = re.compile(
+    r"^(?:hello|hi|hey|yo|hiya|howdy|good\s+(?:morning|afternoon|evening)|"
+    r"thanks?|thank\s+you|thx|cheers|"
+    r"bye|goodbye|see\s+ya|see\s+you|good\s+night|"
+    r"how\s+are\s+you|how\s+do\s+you\s+do|what'?s\s+up|sup)"
+    r"(?:\s+(?:there|morpheus|sir|friend|everyone|all))?"
+    r"[.!?,\s]*$",
+    re.I,
+)
+
+
+def _smalltalk_reply(text: str) -> str | None:
+    """A canned reply for greetings/small talk; None = treat it as a task.
+
+    Matched whole-utterance only, so "history" or "open the Downloads
+    folder" still reach the planner.
+    """
+    t = " ".join(str(text).split()).strip(" .!?")
+    if not _SMALLTALK.match(t):
+        return None
+    low = t.lower()
+    if low.startswith(("how are you", "how do you do", "what's up", "sup")):
+        return "Running smooth — all systems green. What can I do for you?"
+    if low.startswith(("bye", "goodbye", "see you", "see ya", "good night")):
+        return "Goodbye. I'll be here when you need me."
+    if low.startswith(("thanks", "thank you", "thx", "cheers")):
+        return "You're welcome."
+    return "Hello. What can I do for you?"
 
 
 async def _voice_start(args, cfg: Config, decider, brain, out):
