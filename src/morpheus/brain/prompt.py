@@ -363,6 +363,11 @@ def build_context(
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
+    if confirmed and not dry_run and any(c.endswith("(ok)") for c in confirmed):
+        lines.append(
+            "Confirmed commands already ran: do not start their sequence over — the screen shows their result. "
+            'Continue with the next commands, or write done "summary" when the task is complete.'
+        )
     for h in hints or []:
         lines.append(h)
     if guide:

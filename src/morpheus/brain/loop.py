@@ -2039,11 +2039,18 @@ class Brain:
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
     def _repeats(self, cmd: Command) -> bool:
-        """Record an action line; True when it should not run: the last two
-        turns ran these same actions and this turn is starting a third copy."""
+        """Record an action line; True when it should not run: this turn is
+        re-running the previous turn's multi-action plan verbatim — a weak
+        planner restarting its plan instead of continuing, which used to make
+        every task execute twice — or the last two turns ran these same
+        actions and this turn is starting a third copy. Single-action repeats
+        keep the streak rule alone: a wizard's Next or a scroll is the same
+        line every page and must keep running while it changes the screen."""
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
-        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        if self._turn_actions != self._prev_actions[: i + 1]:
+            return False
+        return self._repeat_streak >= 1 or len(self._prev_actions) >= 2
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
@@ -2051,7 +2058,9 @@ class Brain:
         was skipped): the run is stuck. A repeat counts only when the screen
         did not change during the turn: the same click on a wizard's Next, or
         the same scroll down a page, that keeps changing the screen is making
-        progress, not stuck."""
+        progress, not stuck. A turn whose actions were all skipped as repeats
+        counts even when the screen moved — skipped actions cannot be what
+        moved it — and the first such turn warns instead of stopping."""
         acts = self._turn_actions
         if not acts:
             # A refused line is never recorded as an action, so a planner that
@@ -2068,15 +2077,26 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
-        if acts == self._prev_actions and not moved:
+        all_blocked = len(self._repeat_blocked) == len(acts)
+        was_streaked = self._repeat_streak >= 1
+        if acts == self._prev_actions and (not moved or all_blocked):
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
-        if len(self._repeat_blocked) == len(acts):
-            result.status = "stuck"
-            result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
-            return True
+        if all_blocked:
+            if was_streaked:
+                result.status = "stuck"
+                result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
+                return True
+            # The second copy of a whole plan was refused before it ran: say
+            # so in the model's own terms instead of calling the run stuck.
+            self.feedback.append(
+                "You repeated exactly the actions from your last turn, so this copy was skipped: they already ran "
+                'and the screen shows their result. Continue with new commands, or write done "summary" if the '
+                "task is complete."
+            )
+            return False
         if self._repeat_streak == 1:
             self.feedback.append(
                 "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "

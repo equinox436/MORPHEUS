@@ -36,8 +36,24 @@ def test_shorter_third_attempt_reports_only_the_skipped_prefix():
     pair = "click 1 1\nclick 20 20\n"
     brain, _, backend, _ = _live([pair, pair, "click 1 1\n"])
     result = asyncio.run(brain.run("select"))
-    assert result.status == "stuck" and _clicks(backend) == 4
+    # Turn 1 ran; turn 2's verbatim copy and turn 3's prefix were both
+    # skipped, so only turn 1's two clicks ever reached the backend.
+    assert result.status == "stuck" and _clicks(backend) == 2
     assert "third attempt" in result.error and "click 1 1" in result.error and "click 20 20" not in result.error
+
+
+def test_a_verbatim_re_plan_is_blocked_on_its_second_copy():
+    """A weak planner re-emitted its whole plan byte-for-byte the next turn:
+    the second copy must never execute — the task used to run twice."""
+    pair = "click 1 1\nclick 20 20\n"
+    brain, provider, backend, _ = _live([pair, pair, pair], max_turns=3)
+    result = asyncio.run(brain.run("select the button"))
+    assert result.status == "stuck" and result.turns == 3
+    assert _clicks(backend) == 2  # only turn 1's copy ran; copies 2 and 3 were skipped
+    # The model was told its restart was skipped before it planned turn 3...
+    assert "this copy was skipped" in provider.calls[2]["messages"][1].content
+    # ...and turn 2 already warns against starting the sequence over at all.
+    assert "do not start their sequence over" in provider.calls[1]["messages"][1].content
 
 
 def test_retries_with_a_changed_screen_can_make_progress():
