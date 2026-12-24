@@ -63,6 +63,8 @@ export default function RightPanel({
   onRun,
   onDelete,
   onClear,
+  voiceOn,
+  onToggleVoice,
 }) {
   const listRef = useRef(null);
 
@@ -83,7 +85,21 @@ export default function RightPanel({
   return (
     <div className="flex min-h-0 flex-col gap-3">
       <section className="panel flex min-h-0 flex-1 flex-col p-4">
-        <SectionTitle>Conversation</SectionTitle>
+        <SectionTitle
+          action={
+            <button
+              type="button"
+              onClick={onToggleVoice}
+              aria-label={voiceOn ? "Voice replies on" : "Voice replies off"}
+              aria-pressed={voiceOn}
+              className="text-[9px] tracking-wider text-white/35 uppercase transition-colors hover:text-hud"
+            >
+              {voiceOn ? "voice on" : "voice off"}
+            </button>
+          }
+        >
+          Conversation
+        </SectionTitle>
         <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {messages.length === 0 && (
             <p className="text-sm text-white/40">

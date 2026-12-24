@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import SectionTitle from "./SectionTitle.jsx";
+import { createTranscriber } from "../voice/transcriber.js";
 
 function HandSkeleton() {
   return (
@@ -63,6 +64,7 @@ export default function BottomBar({
   const [taskText, setTaskText] = useState("");
   const [listening, setListening] = useState(false);
   const recRef = useRef(null);
+  const transRef = useRef(null);
 
   const sendCommand = (e) => {
     e.preventDefault();
@@ -80,7 +82,8 @@ export default function BottomBar({
     if (ok) setTaskText("");
   };
 
-  // Voice lives on the command bar only: speak a command, MORPHEUS runs it.
+  // Voice lives on the command bar only: one click is one turn — speak, and
+  // the transcript is sent on its own when Chrome closes the utterance.
   // The Task Planning card is typing-only.
   const toggleMic = () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -93,12 +96,28 @@ export default function BottomBar({
     rec.lang = "en-US";
     rec.interimResults = true;
     rec.continuous = false;
+    // Chrome may reset its live result list mid-session; rebuilding the box
+    // from that list erased what had already been heard. The transcriber keeps
+    // its own copy, so heard words only ever grow and empty events never wipe.
+    const heard = createTranscriber();
+    transRef.current = heard;
     rec.onresult = (ev) => {
-      let out = "";
-      for (const r of ev.results) out += r[0].transcript;
-      setText(out);
+      const merged = heard.feed(ev.results, ev.resultIndex);
+      if (merged) setText(merged);
     };
-    rec.onend = () => setListening(false);
+    rec.onend = () => {
+      setListening(false);
+      const said = heard.text();
+      if (!said) return;
+      if (apiUp) {
+        // Turn complete: queue it without a manual Send click.
+        onSend(said);
+        setText("");
+      } else {
+        // No sidecar: keep the words visible instead of losing them.
+        setText(said);
+      }
+    };
     rec.onerror = () => setListening(false);
     recRef.current = rec;
     try {

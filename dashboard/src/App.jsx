@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Header from "./components/Header.jsx";
 import LeftPanel from "./components/LeftPanel.jsx";
 import Hologram from "./components/Hologram.jsx";
 import RightPanel from "./components/RightPanel.jsx";
 import BottomBar from "./components/BottomBar.jsx";
+import { cleanSpeech, pickVoice } from "./voice/speak.js";
 
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -18,6 +19,11 @@ export default function App() {
   const [apiUp, setApiUp] = useState(false);
   const [stats, setStats] = useState(null);
   const [configRows, setConfigRows] = useState(null);
+  const [voiceOn, setVoiceOn] = useState(true);
+  const voicesRef = useRef([]);
+  const spokenRef = useRef(0);
+  const convSeenRef = useRef(false);
+  const busyRef = useRef(false);
 
   const refreshTasks = useCallback(async () => {
     try {
@@ -27,18 +33,37 @@ export default function App() {
       setRunningId(data.running);
       setTaskError(data.error);
       setApiUp(true);
+      busyRef.current = !!data.running || data.tasks.some((t) => t.status !== "done");
       const conv = await api("/api/conversation");
-      if (conv) setMessages(conv.messages);
+      if (conv) {
+        // The first snapshot is history — never replay it aloud on load.
+        if (!convSeenRef.current) {
+          convSeenRef.current = true;
+          spokenRef.current = conv.messages.length;
+        }
+        setMessages(conv.messages);
+      }
     } catch {
       // No sidecar (vite-only dev): keep the last snapshot, show API offline.
       setApiUp(false);
     }
   }, []);
 
+  // Conversation lines stream while a runner is active: poll fast while busy
+  // so a reply shows up as soon as it lands, idle cadence otherwise.
   useEffect(() => {
-    refreshTasks();
-    const t = setInterval(refreshTasks, 2500);
-    return () => clearInterval(t);
+    let stopped = false;
+    let t;
+    const tick = async () => {
+      await refreshTasks();
+      if (stopped) return;
+      t = setTimeout(tick, busyRef.current ? 500 : 2500);
+    };
+    tick();
+    return () => {
+      stopped = true;
+      clearTimeout(t);
+    };
   }, [refreshTasks]);
 
   const refreshStats = useCallback(async () => {
@@ -59,6 +84,46 @@ export default function App() {
     const t = setInterval(refreshStats, 4000);
     return () => clearInterval(t);
   }, [refreshStats]);
+
+  // Voice replies: browser TTS, no network. Voices arrive async.
+  useEffect(() => {
+    const syn = window.speechSynthesis;
+    if (!syn) return undefined;
+    const load = () => {
+      voicesRef.current = syn.getVoices() || [];
+    };
+    load();
+    syn.addEventListener?.("voiceschanged", load);
+    return () => syn.removeEventListener?.("voiceschanged", load);
+  }, []);
+
+  useEffect(() => {
+    if (!voiceOn) window.speechSynthesis?.cancel();
+  }, [voiceOn]);
+
+  // Speak every MORPHEUS reply that lands after the baseline (text still
+  // shows in the panel either way). "▸" lines are machine steps — shown,
+  // not read aloud.
+  useEffect(() => {
+    const fresh = messages.slice(spokenRef.current);
+    if (fresh.length === 0) return;
+    spokenRef.current = messages.length;
+    const syn = window.speechSynthesis;
+    if (!syn) return;
+    if (fresh.some((m) => m.from === "You")) syn.cancel(); // new turn: flush stale replies
+    if (!voiceOn) return;
+    for (const m of fresh) {
+      if (m.from !== "MORPHEUS" || m.text.startsWith("▸")) continue;
+      const utter = new SpeechSynthesisUtterance(cleanSpeech(m.text));
+      const voice = pickVoice(voicesRef.current);
+      if (voice) {
+        utter.voice = voice;
+        utter.lang = voice.lang;
+      }
+      utter.pitch = 0.8; // deeper cadence for the assistant
+      syn.speak(utter);
+    }
+  }, [messages, voiceOn]);
 
   const addTask = useCallback(
     async (text) => {
@@ -116,6 +181,12 @@ export default function App() {
   // The command bar queues the command as a task; the runner executes it
   // and the transcript lands in the conversation via /api/conversation.
   const send = (text) => {
+    // Loop guard: a live run that types into the command bar and presses
+    // Return would re-queue itself forever. Never queue the same text while
+    // an identical task is still queued or running (re-runs after "done"
+    // are fine).
+    const pending = tasks.some((t) => t.title === text && t.status !== "done");
+    if (pending) return;
     addTask(text);
   };
 
@@ -137,6 +208,8 @@ export default function App() {
             onRun={runTask}
             onDelete={deleteTask}
             onClear={clearTasks}
+            voiceOn={voiceOn}
+            onToggleVoice={() => setVoiceOn((v) => !v)}
           />
         </main>
         <BottomBar
