@@ -22,7 +22,8 @@ const LABEL: Record<OrbState, string> = {
 const FAST_MS = 350; // poll cadence while a turn is in flight
 const SLOW_MS = 1500;
 const NO_REPLY_MS = 90_000; // turn alive but silent this long → error
-const GRACE_MS = 3500; // confirmation window: say "do it", or let it close
+const GRACE_MS = 3500; // confirmation window: say "do it" — or stay silent and
+// the window closes on its own and the transcript sends itself
 
 export default function App() {
   const [state, setState] = useState<OrbState>("idle");
@@ -106,10 +107,16 @@ export default function App() {
     setCaption("");
   };
 
-  const closeConfirm = () => {
-    // The window closed on silence: the box and its buttons take over.
+  const closeConfirm = (send = false) => {
+    // The window is over. With nothing said the transcript sends itself
+    // (send=true); a dead mic keeps the box up so its buttons take over,
+    // and Esc — which clears `pending` first — just settles the turn.
     graceAtRef.current = 0;
     killConfirmMic();
+    if (send && pendingRef.current) {
+      void sendNow(pendingRef.current);
+      return;
+    }
     apply("settle");
   };
 
@@ -158,7 +165,7 @@ export default function App() {
     partialSeqRef.current += 1;
     setCaption("");
     if (pcm.length < Math.floor(rate * 0.15)) {
-      closeConfirm(); // manual instant finish: nothing was said
+      closeConfirm(true); // window closed on silence: the command goes by itself
       return;
     }
     const stt = await api<{ text?: string }>(`/api/stt?rate=${rate}`, {
@@ -172,7 +179,7 @@ export default function App() {
     }
     const text = (stt.text || "").trim();
     if (!text) {
-      closeConfirm(); // the window closed on room tone
+      closeConfirm(true); // window closed on room tone: nothing was said
       return;
     }
     const { body, confirm } = splitConfirm(text);

@@ -86,7 +86,7 @@ body,
 }
 
 /* Confirmation step: the transcript waits here — say "do it", hit send, or
-   press Enter; Esc or discard drops it. */
+   press Enter; silence closes the window and it sends itself, Esc drops it. */
 .orb-confirm {
   position: absolute;
   bottom: 12px;

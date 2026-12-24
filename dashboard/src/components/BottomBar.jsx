@@ -75,6 +75,7 @@ export default function BottomBar({
   const sessionDeadRef = useRef(false); // no more sessions this round
   const graceAtRef = useRef(0); // 0 = not reviewing yet
   const editedRef = useRef(false); // the user took the box over
+  const graceTimerRef = useRef(0); // review-window countdown → auto-send
 
   // Chrome closes an utterance after its own short pause; a pause this long
   // on top of that lands at ~2.5–3 s of silence, so a thinking gap mid-
@@ -100,6 +101,8 @@ export default function BottomBar({
 
   const resetVoice = () => {
     killSession();
+    window.clearTimeout(graceTimerRef.current);
+    graceTimerRef.current = 0;
     graceAtRef.current = 0;
     manualRef.current = false;
     discardRef.current = false;
@@ -195,6 +198,8 @@ export default function BottomBar({
     const heard = createTranscriber();
     transRef.current = heard;
     sessionDeadRef.current = false;
+    window.clearTimeout(graceTimerRef.current);
+    graceTimerRef.current = 0;
     graceAtRef.current = 0;
     manualRef.current = false;
     discardRef.current = false;
@@ -203,13 +208,27 @@ export default function BottomBar({
     lastHeardRef.current = Date.now();
 
     const closeGrace = (said) => {
-      // The review window is over: fire it unless the user took the box over.
-      if (editedRef.current || document.activeElement === inputRef.current) {
+      // The review window is over: fire it unless the user typed over it.
+      // Focus alone is not a takeover — clicking the box to read it still
+      // auto-sends; typing sets `editedRef` and keeps the words manual.
+      if (editedRef.current) {
         sessionDeadRef.current = true; // manual from here: Enter sends, Esc drops
         setListening(false);
         return;
       }
       sendText(said);
+    };
+
+    // The window closes on a real timer: Chrome's next `onend` can lag
+    // seconds or never come, which left the transcript waiting for a Send
+    // click. Words heard during the window re-arm it, so a late "do it"
+    // is never cut off by the countdown.
+    const armGrace = () => {
+      window.clearTimeout(graceTimerRef.current);
+      graceTimerRef.current = window.setTimeout(() => {
+        graceTimerRef.current = 0;
+        finalize();
+      }, GRACE_MS);
     };
 
     const finalize = () => {
@@ -240,9 +259,11 @@ export default function BottomBar({
         return;
       }
       // First pause: the confirmation step opens — the words stay visible
-      // and the mic keeps listening for a spoken "do it".
+      // and the mic keeps listening for a spoken "do it". Silence closes
+      // the window on the timer and the transcript fires by itself.
       setConfirming(true);
       graceAtRef.current = Date.now() + GRACE_MS;
+      armGrace();
       try {
         rec.start();
       } catch {
@@ -253,7 +274,14 @@ export default function BottomBar({
     rec.onresult = (ev) => {
       lastHeardRef.current = Date.now();
       const merged = heard.feed(ev.results, ev.resultIndex);
-      if (merged) updateText(merged);
+      if (merged) {
+        updateText(merged);
+        if (graceAtRef.current > 0 && !sessionDeadRef.current) {
+          // Still talking while reviewing: the window follows the words.
+          graceAtRef.current = Date.now() + GRACE_MS;
+          armGrace();
+        }
+      }
     };
     rec.onend = () => {
       if (sessionDeadRef.current) return;
