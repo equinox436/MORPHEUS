@@ -100,6 +100,32 @@ class Conversation:
 
 _TIMING = re.compile(r"^\[\s*[\d.]+\]\s*(.*)$")
 _CMD = re.compile(r"^cmd \S+\s+(.+)$")
+_TURNS = re.compile(r"after (\d+) turn\(s\), (\d+) command\(s\)")
+
+
+def _result_line(body: str) -> str:
+    """A `result:` body as one human line the panel shows and the voice reads.
+
+    Developer statuses ("max_turns after 10 turn(s), ...") are rewritten for
+    the user; unknown statuses keep the legacy detail-after-colon form.
+    """
+    if body.startswith("done"):
+        summary = body.rsplit(": ", 1)[-1] if ": " in body else body
+        return "✓ " + summary
+    status = body.split(" ", 1)[0]
+    m = _TURNS.search(body)
+    turns, commands = (m.group(1), m.group(2)) if m else ("?", "?")
+    if status == "max_turns":
+        return (
+            f"⚠ stopped at the {turns}-round limit after {commands} commands "
+            "without finishing — run it again to continue"
+        )
+    if status == "asked":
+        return "⚠ waiting for your confirmation"
+    if status == "unverified":
+        claimed = body.split("model claimed: ", 1)[-1] if "model claimed: " in body else body
+        return f"⚠ finished but unverified — I said: {claimed}"
+    return "⚠ " + (body.rsplit(": ", 1)[-1] if ": " in body else body)
 
 
 def _conversation_line(line: str) -> tuple[str, str] | None:
@@ -115,9 +141,7 @@ def _conversation_line(line: str) -> tuple[str, str] | None:
         text = s[len('say: "') :]
         return ("MORPHEUS", text[:-1] if text.endswith('"') else text)
     if s.startswith("result: "):
-        body = s[len("result: ") :]
-        summary = body.rsplit(": ", 1)[-1] if ": " in body else body
-        return ("MORPHEUS", ("✓ " if body.startswith("done") else "⚠ ") + summary)
+        return ("MORPHEUS", _result_line(s[len("result: ") :]))
     if s.startswith("error"):
         return ("MORPHEUS", "✗ " + s.removeprefix("error").lstrip(": "))
     return None

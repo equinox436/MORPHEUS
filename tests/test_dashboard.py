@@ -114,6 +114,18 @@ def test_stats_shape(client: TestClient):
             "result: done after 2 turn(s), 4 command(s): Typed 'hi' in Notepad.",
             ("MORPHEUS", "✓ Typed 'hi' in Notepad."),
         ),
+        (
+            "result: max_turns after 10 turn(s), 9 command(s)",
+            (
+                "MORPHEUS",
+                "⚠ stopped at the 10-round limit after 9 commands without finishing — run it again to continue",
+            ),
+        ),
+        ("result: asked after 1 turn(s), 2 command(s)", ("MORPHEUS", "⚠ waiting for your confirmation")),
+        (
+            "result: unverified after 3 turn(s), 5 command(s); model claimed: opened Notepad",
+            ("MORPHEUS", "⚠ finished but unverified — I said: opened Notepad"),
+        ),
         ("result: stuck after 1 turn(s): no progress", ("MORPHEUS", "⚠ no progress")),
         ("error: no key for provider", ("MORPHEUS", "✗ no key for provider")),
     ],
