@@ -122,3 +122,28 @@ def test_app_skips_just_the_repeated_line_and_finishes_the_check(rest):
             await s.close()
 
     asyncio.run(run())
+
+
+def test_a_plan_keeps_at_most_two_copies_of_any_line():
+    """The local planner wrote 19-28 lines of one `click 500 500`/`wait 2000`
+    pair into a single reply and the run timed out on its own waits."""
+    script = (
+        "click 500 500\nwait 50\nclick 500 500\nwait 50\nclick 500 500\n"
+        "wait 50\nclick 500 500\n"
+    )
+    brain, _, backend, _ = _live(script, max_turns=1)
+    result = asyncio.run(brain.run("click the button"))
+    assert result.status == "max_turns" and result.turns == 1
+    assert _clicks(backend) == 2  # two copies ran; the rest were dropped
+    assert result.commands == 4  # click, wait, click, wait
+
+
+def test_a_repeated_plan_is_told_what_it_dropped():
+    scripts = ["click 1 1\nclick 1 1\nclick 1 1\n", "click 20 20\n"]
+    brain, provider, backend, _ = _live(scripts, max_turns=2)
+    result = asyncio.run(brain.run("select"))
+    # Two copies of the line ran in turn 1, the third was dropped; turn 2
+    # clicked elsewhere.
+    assert result.status == "max_turns" and _clicks(backend) == 3
+    told = provider.calls[1]["messages"][1].content
+    assert "repeated itself" in told and "click 1 1" in told

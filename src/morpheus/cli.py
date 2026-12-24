@@ -1211,7 +1211,8 @@ async def _smalltalk_chat(provider, history: str | None, text: str) -> str | Non
         return "".join(parts)
 
     try:
-        return _spoken_reply(await asyncio.wait_for(ask(), timeout=45.0))
+        async with asyncio.timeout(45.0):
+            return _spoken_reply(await ask())
     except Exception:
         return None
 

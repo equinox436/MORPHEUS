@@ -58,6 +58,10 @@ def test_model_error_reaches_the_user_history_and_log(monkeypatch, capsys):
             "Stopped: the same actions kept repeating without progress",
         ),
         (
+            RunResult("stuck", error="no commands in 3 turns in a row, so nothing ran"),
+            "Stopped: the plan sent no commands for several turns, so nothing ran",
+        ),
+        (
             RunResult("unverified", summary="opened Mail", error="model said done but step_done p=0.20 < 0.5"),
             "Task ended without verification: model said done but step_done p=0.20 < 0.5",
         ),

@@ -103,6 +103,18 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
+# Turns in a row that queued no line which could change the screen (empty
+# replies, prose, rejected or cut lines, only wait/say/note/task) before a
+# run stops as stuck: the local planner looped 10 such turns and burned the
+# time budget without ever acting (20261224-201528-1cd9b1).
+IDLE_TURNS_LIMIT = 3
+IDLE_STUCK = "no commands"
+IDLE_VERBS = {"say", "wait", "note", "task"}
+IDLE_FEEDBACK = (
+    "Your last turns sent no lines that could change the screen. Plan real command lines "
+    '(click, type, press, wait) from the screenshot and act, or write done "summary" if the '
+    "task is finished, or say what is blocking you."
+)
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -525,6 +537,7 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
+        self._idle_streak = 0  # turns in a row that queued no line which could change the screen
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -1878,6 +1891,8 @@ class Brain:
         # skipped like lines after `done`; the turn goes on.
         rejected = False
         skipped: list[str] = []
+        dropped: list[str] = []  # lines this plan repeated and dropped (at most two copies)
+        plan_counts: dict[str, int] = {}  # acting line raw text -> copies queued this turn
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued, rejected
@@ -1900,6 +1915,20 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     rejected = True
                     continue
+                # A plan that repeats itself cannot make more progress than
+                # its first copies: the local planner wrote 19-28 lines of
+                # one `click 500 500`/`wait 2000` pair per turn until the run
+                # timed out on its own waits (20261224-201312-d80fe6). Any
+                # acting line (an action or a wait) runs at most twice in one
+                # plan; say/note/task lines are conversation, not repetition.
+                if p.verb in MUTATING or p.verb == "wait":
+                    copies = plan_counts.get(p.raw, 0)
+                    if copies >= 2:
+                        self.print(f"dropped duplicate: {p.raw}")
+                        self._log("plan_duplicate", turn=turn, raw=p.raw)
+                        dropped.append(p.raw)
+                        continue
+                    plan_counts[p.raw] = copies + 1
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
@@ -2024,6 +2053,13 @@ class Brain:
                 f"The {len(skipped)} line(s) after the rejected line did not run: {shown}. "
                 "Look at the new screenshot and plan from there."
             )
+        if dropped:
+            shown = "; ".join(dropped[:5]) + ("; ..." if len(dropped) > 5 else "")
+            self.feedback.append(
+                f"Your plan repeated itself: {len(dropped)} line(s) were dropped (any line runs at most "
+                f"twice per plan): {shown}. Look at the screenshot and continue from what actually "
+                'changed, or write done "summary" if the task is complete.'
+            )
         if n_cmds == 0 and not cut and not skipped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
@@ -2037,6 +2073,18 @@ class Brain:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+
+    def _idle_turn(self) -> bool:
+        """Nothing this turn could change the screen: no action line was
+        queued, no line was refused (it tried), and its verbs were only
+        wait/say/note/task — or none at all (empty replies, prose, rejected
+        or cut lines). Guide mode plans this way by design and never counts."""
+        return (
+            not self.cfg.guide
+            and not self._turn_actions
+            and not self._refused_turn
+            and (not self._turn_verbs or self._turn_verbs <= IDLE_VERBS)
+        )
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: this turn is
@@ -2061,6 +2109,19 @@ class Brain:
         progress, not stuck. A turn whose actions were all skipped as repeats
         counts even when the screen moved — skipped actions cannot be what
         moved it — and the first such turn warns instead of stopping."""
+        if self._idle_turn():
+            # An idle turn never reaches the repeat logic below (it has no
+            # actions) and never ends the run on its own: say-only turns end
+            # as asked, but wait/say or prose turns used to burn every turn
+            # until max_turns with nothing done.
+            self._idle_streak += 1
+            if self._idle_streak >= IDLE_TURNS_LIMIT:
+                result.status = "stuck"
+                result.error = f"{IDLE_STUCK} in {self._idle_streak} turns in a row, so nothing ran"
+                return True
+            self.feedback.append(IDLE_FEEDBACK)
+        else:
+            self._idle_streak = 0
         acts = self._turn_actions
         if not acts:
             # A refused line is never recorded as an action, so a planner that
