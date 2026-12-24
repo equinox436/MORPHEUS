@@ -70,7 +70,13 @@ export default function RightPanel({
 
   useEffect(() => {
     const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    // Follow new lines only while the reader is at the bottom. The poll hands
+    // in a fresh array every cadence, so this effect fires even when nothing
+    // changed — snapping unconditionally made the list yank back down and
+    // made scrolling up impossible.
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
   const pending = tasks.filter((t) => t.status !== "done");
