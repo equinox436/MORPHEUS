@@ -280,7 +280,32 @@ jobs:
       - name: SBOM (SPDX, from the dependency graph)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > dist/morpheus-sbom.spdx.json
+        # The synchronous GET .../dependency-graph/sbom is deprecated and was
+        # announced for removal on 13 Nov 2026, so use the async flow: ask for
+        # a report, poll until GitHub finishes it, then download the SPDX JSON.
+        run: |
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY/dependency-graph/sbom"
+          report=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/generate-report")
+          sbom_url=$(printf '%s' "$report" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sbom_url"])')
+          uuid=${sbom_url##*/}
+          for _ in $(seq 1 60); do
+            out=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -o /dev/null -w '%{http_code} %{redirect_url}' "$api/fetch-report/$uuid")
+            code=${out%% *}
+            redirect=${out#* }
+            case "$code" in
+              302) break ;;
+              202) sleep 2 ;;
+              *) echo "fetch-report answered HTTP $code"; printf '%s\n' "$report"; exit 1 ;;
+            esac
+          done
+          if [ "$code" != 302 ]; then echo "the SBOM was not ready after 120s"; exit 1; fi
+          curl -sSL -o dist/morpheus-sbom.spdx.json "$redirect"
+          python3 - <<'PY'
+          import json
+          doc = json.load(open("dist/morpheus-sbom.spdx.json"))
+          assert doc.get("packages"), "the SBOM has no packages"
+          print(f"SBOM: {len(doc['packages'])} packages")
+          PY
       - name: SHA256SUMS
         working-directory: dist
         run: |
