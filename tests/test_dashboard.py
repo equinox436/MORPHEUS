@@ -18,9 +18,13 @@ class _StubRunner:
 
     running_id = None
     last_error = None
+    pending_count = 0
 
     def enqueue(self, task_id: int) -> None:  # noqa: ARG002 - signature parity
         pass
+
+    def enqueue_cmd(self, title: str) -> bool:  # noqa: ARG002 - signature parity
+        return True
 
 
 @pytest.fixture()
@@ -83,6 +87,18 @@ def test_conversation_endpoint(client: TestClient):
     client.post("/api/tasks", json={"text": "open notepad"})
     messages = client.get("/api/conversation").json()["messages"]
     assert messages == [{"from": "You", "text": "open notepad"}]
+
+
+def test_command_runs_without_tracking(client: TestClient):
+    # The mic and command bar send track:false: the turn runs conversation-
+    # only — never a Reminders row (Task Planning books those).
+    r = client.post("/api/tasks", json={"text": "hello there", "track": False})
+    assert r.status_code == 201 and r.json() == {"ok": True}
+    listed = client.get("/api/tasks").json()
+    assert listed["tasks"] == [] and listed["pending"] == 0
+    assert client.get("/api/conversation").json()["messages"] == [
+        {"from": "You", "text": "hello there"}
+    ]
 
 
 def test_config_rows(client: TestClient):
@@ -200,6 +216,67 @@ def test_runner_failure_reports_error(tmp_path: Path, monkeypatch: pytest.Monkey
     store = TaskStore(db)
     assert store.get(task.id).status != "done"
     store.close()
+
+
+def test_runner_cmd_runs_without_a_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db = tmp_path / "tasks.sqlite"
+    TaskStore(db).close()
+
+    class FakeProc:
+        stdout = iter(
+            [
+                '[  0.123] say: "Hello. What can I do for you?"',
+                "result: done after 1 turn(s), 0 command(s): Small talk",
+            ]
+        )
+
+        def wait(self) -> int:
+            return 0
+
+    def fake_popen(cmd, **kwargs):  # noqa: ARG001 - signature parity
+        # A real run books its own row for the same text mid-run; a
+        # conversation-only command must drop it again.
+        booked = TaskStore(db)
+        booked.add("hello there")
+        booked.close()
+        return FakeProc()
+
+    monkeypatch.setattr("morpheus.dashboard.subprocess.Popen", fake_popen)
+    conversation = Conversation()
+    runner = TaskRunner(db, conversation)
+    assert runner.enqueue_cmd("hello there") is True
+    for _ in range(500):  # wait for the drain to finish the command
+        if runner.pending_count == 0:
+            break
+        time.sleep(0.02)
+    assert runner.pending_count == 0
+
+    texts = [m["text"] for m in conversation.list()]
+    assert "Hello. What can I do for you?" in texts
+    assert any(t.startswith("✓") for t in texts)
+    store = TaskStore(db)
+    assert store.list() == []  # nothing surfaced in Reminders
+    store.close()
+    assert runner.running_id is None
+
+
+def test_command_duplicate_guard(tmp_path: Path):
+    db = tmp_path / "tasks.sqlite"
+    store = TaskStore(db)
+    store.add("open chrome")
+    store.close()
+    runner = TaskRunner(db, Conversation())
+    runner._drain = lambda: None  # reserve only: never spawn a real run
+
+    # Same text already queued/running as a command.
+    runner._pending_cmds.add("hello")
+    assert runner.enqueue_cmd("hello") is False
+    assert runner.pending_count == 1
+    # Same text as a task that hasn't finished (the Return-typing loop).
+    assert runner.enqueue_cmd("open chrome") is False
+
+    runner._pending_cmds.discard("hello")
+    assert runner.enqueue_cmd("hello") is True  # releases once finished
 
 
 def test_conversation_ring_is_bounded():

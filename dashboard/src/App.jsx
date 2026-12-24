@@ -33,7 +33,8 @@ export default function App() {
       setRunningId(data.running);
       setTaskError(data.error);
       setApiUp(true);
-      busyRef.current = !!data.running || data.tasks.some((t) => t.status !== "done");
+      busyRef.current =
+        !!data.running || (data.pending > 0) || data.tasks.some((t) => t.status !== "done");
       const conv = await api("/api/conversation");
       if (conv) {
         // The first snapshot is history — never replay it aloud on load.
@@ -178,16 +179,19 @@ export default function App() {
     [refreshTasks],
   );
 
-  // The command bar queues the command as a task; the runner executes it
-  // and the transcript lands in the conversation via /api/conversation.
-  const send = (text) => {
-    // Loop guard: a live run that types into the command bar and presses
-    // Return would re-queue itself forever. Never queue the same text while
-    // an identical task is still queued or running (re-runs after "done"
-    // are fine).
-    const pending = tasks.some((t) => t.title === text && t.status !== "done");
-    if (pending) return;
-    addTask(text);
+  // The command bar (typed or spoken) is conversation-only: the sidecar
+  // runs it and the transcript lands in /api/conversation, but no Reminders
+  // row is booked — only Task Planning creates those. While the same text is
+  // still queued or running the sidecar drops the duplicate, which is what
+  // used to let a live run re-queue itself through Return.
+  const send = async (text) => {
+    const data = await api("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, track: false }),
+    });
+    // Refresh so the pending count flips polling to the fast cadence.
+    if (data) refreshTasks();
   };
 
   return (

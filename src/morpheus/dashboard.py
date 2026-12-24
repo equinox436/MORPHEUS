@@ -3,8 +3,8 @@
 Serves the built dashboard (dashboard/dist) plus a small API on 127.0.0.1,
 backed by the same SQLite store the brain reads:
 
-    GET    /api/tasks               tasks + runner state
-    POST   /api/tasks               {"text": ...} queue a task
+    GET    /api/tasks               tasks + runner state (+ pending commands)
+    POST   /api/tasks               {"text": ..., "track": bool} queue a task
     POST   /api/tasks/{id}/run      queue an existing task again
     POST   /api/tasks/{id}/status   {"status": queued|done}
     DELETE /api/tasks/{id}          remove a task
@@ -23,6 +23,10 @@ can hang (quit/close shortcuts read EOF and are refused), deny rules still
 apply, and `--yes-live` skips the typed "live" gate. `morpheus dashboard
 --dry-run` spawns the same run with --dry-run instead — plans only,
 nothing is injected.
+
+Commands posted with track=false (the command bar and the mic) take the
+same path but never book a row: the transcript alone lands in the
+conversation, so Reminders only ever holds Task Planning tasks.
 
 The run's stdout is read line by line: `say:` lines, plan steps (`cmd
 ...`), the result line and errors become messages in the conversation
@@ -156,17 +160,50 @@ class TaskRunner:
         self.dry_run = dry_run
         self.running_id: int | None = None
         self.last_error: str | None = None
-        self._queue: deque[int] = deque()
+        # Queue entries are ("task", id) from Task Planning or ("cmd", title)
+        # from the command bar/mic — commands run conversation-only, no row.
+        self._queue: deque[tuple[str, object]] = deque()
+        self._pending_cmds: set[str] = set()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
+    @property
+    def pending_count(self) -> int:
+        """Conversation-only commands queued or running right now."""
+        with self._lock:
+            return len(self._pending_cmds)
+
     def enqueue(self, task_id: int) -> threading.Thread:
         with self._lock:
-            self._queue.append(task_id)
+            self._queue.append(("task", task_id))
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._drain, name="dashboard-runner", daemon=True)
                 self._thread.start()
             return self._thread
+
+    def enqueue_cmd(self, title: str) -> bool:
+        """Queue a conversation-only command; False when it would duplicate.
+
+        Blocked while the same text is already queued/running as a command,
+        or while a tracked task with the same text hasn't finished — that is
+        the command-bar re-queue loop, now guarded where it actually runs.
+        """
+        with self._lock:
+            if title in self._pending_cmds:
+                return False
+            with _store(self.db_path) as store:
+                live = store.db.execute(
+                    "SELECT 1 FROM tasks WHERE title=? AND status!='done' LIMIT 1",
+                    (title,),
+                ).fetchone()
+                if live:
+                    return False
+                self._pending_cmds.add(title)
+                self._queue.append(("cmd", title))
+                if self._thread is None or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self._drain, name="dashboard-runner", daemon=True)
+                    self._thread.start()
+        return True
 
     def _drain(self) -> None:
         while True:
@@ -175,9 +212,47 @@ class TaskRunner:
                     self.running_id = None
                     self._thread = None
                     return
-                task_id = self._queue.popleft()
-                self.running_id = task_id
-            self._run_one(task_id)
+                kind, value = self._queue.popleft()
+                self.running_id = value if kind == "task" else None
+            if kind == "task":
+                self._run_one(value)  # type: ignore[arg-type]
+            else:
+                self._run_cmd(str(value))
+
+    def _cmd_for(self, text: str) -> list[str]:
+        cmd = [sys.executable, "-m", "morpheus", "run", "--text", text]
+        return cmd + (["--dry-run"] if self.dry_run else ["--live", "--yes-live", "--no-confirm"])
+
+    def _stream(self, cmd: list[str]) -> tuple[int, bool]:
+        """Spawn a run and feed its transcript into the conversation live.
+
+        Null stdin: a prompt that still asks (quit/close shortcuts) reads
+        EOF and is refused instead of hanging the drain. Unbuffered UTF-8
+        stdout: lines reach the conversation as they print, not in one
+        block at exit. Returns (exit code, whether a result line was seen).
+        """
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            env=env,
+        )
+        saw_result = False
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            msg = _conversation_line(line)
+            if msg:
+                saw_result = saw_result or msg[1].startswith(("✓ ", "⚠ "))
+                self.conversation.add(*msg)
+        return proc.wait(), saw_result
 
     def _run_one(self, task_id: int) -> None:
         try:
@@ -186,37 +261,8 @@ class TaskRunner:
                 if task is None or task.status == "done":
                     return
                 store.activate(task_id)
-                cmd = [sys.executable, "-m", "morpheus", "run", "--text", task.title]
-                cmd += ["--dry-run"] if self.dry_run else ["--live", "--yes-live", "--no-confirm"]
-                # Null stdin: a prompt that still asks (quit/close shortcuts)
-                # reads EOF and is refused instead of hanging the drain.
-                # Unbuffered UTF-8 stdout: the transcript reaches the
-                # conversation live instead of arriving in one block at exit.
-                env = os.environ.copy()
-                env["PYTHONIOENCODING"] = "utf-8"
-                env["PYTHONUNBUFFERED"] = "1"
                 started = time.time()
-                proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    env=env,
-                )
-                saw_result = False
-                assert proc.stdout is not None
-                for line in proc.stdout:
-                    msg = _conversation_line(line)
-                    if msg:
-                        saw_result = saw_result or msg[1].startswith(("✓ ", "⚠ "))
-                        self.conversation.add(*msg)
-                code = proc.wait()
-                if code != 0 and not saw_result:
-                    self.conversation.add("MORPHEUS", f"✗ task #{task_id} exited with code {code}")
+                code, saw_result = self._stream(self._cmd_for(task.title))
                 # The run books its own row for the same text; drop it so one
                 # dashboard task stays one row in Reminders.
                 dupes = store.db.execute(
@@ -231,9 +277,39 @@ class TaskRunner:
                     self.last_error = None
                 else:
                     self.last_error = f"task #{task_id} exited with code {code}"
+            if code != 0 and not saw_result:
+                self.conversation.add("MORPHEUS", f"✗ task #{task_id} exited with code {code}")
         except Exception as exc:  # a dead drain would fail every later task silently
             self.last_error = f"task #{task_id}: {exc}"
             self.conversation.add("MORPHEUS", f"✗ task #{task_id}: {exc}")
+
+    def _run_cmd(self, title: str) -> None:
+        """Run a conversation-only command: transcript into chat, no row."""
+        try:
+            started = time.time()
+            code, saw_result = self._stream(self._cmd_for(title))
+            with _store(self.db_path) as store:
+                # The run books its own row for the same text; a command must
+                # never surface in Reminders, so drop it (smalltalk books none).
+                dupes = store.db.execute(
+                    "DELETE FROM tasks WHERE title=? AND created>=?",
+                    (title, started),
+                ).rowcount
+                store.db.commit()
+                if dupes:
+                    store.log("cmd_dedupe", str(dupes))
+            if code == 0:
+                self.last_error = None
+            else:
+                self.last_error = f"command exited with code {code}"
+                if not saw_result:
+                    self.conversation.add("MORPHEUS", f"✗ command exited with code {code}")
+        except Exception as exc:
+            self.last_error = f"command: {exc}"
+            self.conversation.add("MORPHEUS", f"✗ {exc}")
+        finally:
+            with self._lock:
+                self._pending_cmds.discard(title)
 
 
 async def _json_body(request: Request) -> dict:
@@ -248,7 +324,14 @@ async def api_tasks(request: Request) -> JSONResponse:
     with _store(request.app.state.db_path) as store:
         tasks = [_task_json(t) for t in store.list()]
     runner: TaskRunner = request.app.state.runner
-    return JSONResponse({"tasks": tasks, "running": runner.running_id, "error": runner.last_error})
+    return JSONResponse(
+        {
+            "tasks": tasks,
+            "running": runner.running_id,
+            "error": runner.last_error,
+            "pending": runner.pending_count,
+        }
+    )
 
 
 async def api_add(request: Request) -> JSONResponse:
@@ -258,10 +341,19 @@ async def api_add(request: Request) -> JSONResponse:
         return JSONResponse({"error": "text is required"}, status_code=400)
     if len(text) > MAX_TITLE:
         return JSONResponse({"error": f"task text is too long ({MAX_TITLE} max)"}, status_code=400)
+    runner: TaskRunner = request.app.state.runner
+    # track=false: the command bar and the mic are conversation-only — the
+    # turn runs and shows up in chat, but only Task Planning books a
+    # Reminders row.
+    if not bool(body.get("track", True)):
+        if not runner.enqueue_cmd(text):
+            return JSONResponse({"ok": True, "duplicate": True})
+        request.app.state.conversation.add("You", text)
+        return JSONResponse({"ok": True}, status_code=201)
     with _store(request.app.state.db_path) as store:
         task = store.add(text)
     request.app.state.conversation.add("You", text)
-    request.app.state.runner.enqueue(task.id)
+    runner.enqueue(task.id)
     return JSONResponse({"task": _task_json(task)}, status_code=201)
 
 
