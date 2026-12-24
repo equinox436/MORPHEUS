@@ -1,0 +1,74 @@
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+.orb-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100vw;
+  height: 100vh;
+  cursor: grab;
+  user-select: none;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.orb-root:active {
+  cursor: grabbing;
+}
+
+.orb-canvas {
+  width: 200px;
+  height: 200px;
+  pointer-events: none;
+}
+
+.orb-label {
+  margin-top: -20px;
+  font-size: 10px;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: #67e8f9;
+  text-shadow: 0 0 8px rgba(34, 211, 238, 0.65);
+  transition: color 0.2s ease;
+}
+
+.state-error {
+  color: #f87171;
+  text-shadow: 0 0 8px rgba(248, 113, 113, 0.65);
+}
+
+.orb-menu {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: rgba(0, 0, 0, 0.88);
+  border: 1px solid #164e63;
+  border-radius: 8px;
+}
+
+.orb-menu button {
+  background: transparent;
+  border: 0;
+  padding: 4px 8px;
+  color: #a5f3fc;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.orb-menu button:hover {
+  background: rgba(34, 211, 238, 0.16);
+}
