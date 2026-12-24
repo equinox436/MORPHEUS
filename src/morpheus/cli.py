@@ -1387,6 +1387,7 @@ def cmd_dashboard(args) -> int:
         open_browser=not args.no_open,
         dist=args.dist,
         dry_run=args.dry_run,
+        config_path=args.config,
     )
 
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
+from morpheus.config import Config
 from morpheus.dashboard import Conversation, TaskRunner, _conversation_line, create_app
 from morpheus.tasks import TaskStore
 
@@ -29,17 +29,22 @@ class _StubRunner:
 
 @pytest.fixture()
 def client(tmp_path: Path):
-    cfg = SimpleNamespace(
-        provider="ollama:qwen3-vl:4b-instruct",
-        decider="local",
-        stt="parakeet:v3",
-        stt_language="",
-        drive_allowed=False,
-    )
+    # A real Config: POST /api/config reads key_envs/api_key off it.
+    cfg = Config()
+    cfg.provider = "ollama:qwen3-vl:4b-instruct"
+    cfg.decider = "local"
+    cfg.stt = "parakeet:v3"
+    cfg.stt_language = ""
+    cfg.drive_allowed = False
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "index.html").write_text("<html>ok</html>", encoding="utf-8")
-    app = create_app(tmp_path / "tasks.sqlite", cfg=cfg, dist=dist)
+    app = create_app(
+        tmp_path / "tasks.sqlite",
+        cfg=cfg,
+        dist=dist,
+        config_path=tmp_path / "config.toml",
+    )
     app.state.runner = _StubRunner()
     with TestClient(app) as c:
         yield c
@@ -146,6 +151,69 @@ def test_config_rows(client: TestClient):
     assert rows[0]["value"] == "ollama:qwen3-vl:4b-instruct"
     assert rows[2]["value"] == "parakeet:v3"
     assert rows[4]["value"] == "blocked"
+
+
+def test_config_payload_for_the_picker(client: TestClient):
+    data = client.get("/api/config").json()
+    assert data["provider"] == "ollama:qwen3-vl:4b-instruct"
+    # Local Ollama needs no key: nothing to show, nothing to be missing.
+    assert data["key_env"] is None
+    assert data["key_ok"] is True
+    values = [c["value"] for c in data["choices"]]
+    assert values[0] == "ollama:qwen3-vl:4b-instruct"
+    assert values[1].startswith("gemini:")
+    assert all(c["label"] for c in data["choices"])
+
+
+def test_provider_switch_persists_and_keeps_settings(client: TestClient, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "unit-test-key")
+    monkeypatch.delenv("MORPHEUS_PROVIDER", raising=False)
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text('max_turns = 6\n\n[ollama]\nkeep_alive = "5m"\n', encoding="utf-8")
+    r = client.post("/api/config", json={"provider": "gemini:gemini-3.1-flash-lite"})
+    assert r.status_code == 200, r.text
+    assert r.json()["config"]["provider"] == "gemini:gemini-3.1-flash-lite"
+    # The switch is live for the next poll and for the next run.
+    assert client.get("/api/config").json()["provider"] == "gemini:gemini-3.1-flash-lite"
+    text = cfg_file.read_text(encoding="utf-8")
+    assert 'provider = "gemini:gemini-3.1-flash-lite"' in text
+    # Every other setting and table survived untouched.
+    assert "max_turns = 6" in text
+    assert "[ollama]" in text and 'keep_alive = "5m"' in text
+
+
+def test_provider_switch_needs_the_key(client: TestClient, tmp_path: Path, monkeypatch):
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "MORPHEUS_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    r = client.post("/api/config", json={"provider": "gemini:gemini-3.1-flash-lite"})
+    assert r.status_code == 400
+    # The error names the env var to set, never a value.
+    assert "GEMINI_API_KEY" in r.json()["error"]
+    # Nothing was switched and nothing was written.
+    assert client.get("/api/config").json()["provider"] == "ollama:qwen3-vl:4b-instruct"
+    assert not (tmp_path / "config.toml").exists()
+
+
+def test_provider_switch_local_needs_no_key(client: TestClient, monkeypatch):
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    monkeypatch.delenv("MORPHEUS_PROVIDER", raising=False)
+    r = client.post("/api/config", json={"provider": "ollama:llama3.2"})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/config").json()["provider"] == "ollama:llama3.2"
+
+
+def test_provider_switch_rejects_bad_specs(client: TestClient):
+    for bad in ("", "nope:model", "gemini:", 'x"\n[evil]', "gemini:mod\nel"):
+        r = client.post("/api/config", json={"provider": bad})
+        assert r.status_code == 400, bad
+    assert client.get("/api/config").json()["provider"] == "ollama:qwen3-vl:4b-instruct"
+
+
+def test_provider_switch_refused_under_env_override(client: TestClient, monkeypatch):
+    monkeypatch.setenv("MORPHEUS_PROVIDER", "ollama:other")
+    r = client.post("/api/config", json={"provider": "gemini:gemini-3.1-flash-lite"})
+    assert r.status_code == 400
+    assert "MORPHEUS_PROVIDER" in r.json()["error"]
 
 
 def test_stats_shape(client: TestClient):

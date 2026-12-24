@@ -8,7 +8,7 @@ function greeting() {
   return "Good Evening";
 }
 
-export default function LeftPanel({ stats, configRows }) {
+export default function LeftPanel({ stats, config, providerError, onChangeProvider }) {
   // Mock values render until the sidecar's /api/stats and /api/config land.
   const live = stats != null && stats.available !== false;
   const bars = live
@@ -22,7 +22,7 @@ export default function LeftPanel({ stats, configRows }) {
     ? `${stats.online ? "Connected" : "Disconnected"}${stats.net_mbps == null ? "" : ` · ↓${stats.net_mbps} Mbps`}`
     : "Connected";
   const temperature = live ? (stats.temp_c == null ? null : `${stats.temp_c}°C`) : "38°C";
-  const rows = configRows ?? aiConfig;
+  const rows = config?.rows ?? aiConfig;
 
   return (
     <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1">
@@ -78,12 +78,46 @@ export default function LeftPanel({ stats, configRows }) {
       <section className="panel p-3.5">
         <SectionTitle>AI Configuration</SectionTitle>
         <dl className="space-y-1.5 text-[13px]">
-          {rows.map((r) => (
-            <div key={r.label} className="flex justify-between gap-3">
-              <dt className="text-white/50">{r.label}</dt>
-              <dd className="text-right text-white/90">{r.value}</dd>
-            </div>
-          ))}
+          {rows.map((r) =>
+            r.label === "Provider" && config?.choices ? (
+              <div key={r.label} className="space-y-1">
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-white/50">{r.label}</dt>
+                  <dd className="min-w-0 flex-1">
+                    <select
+                      aria-label="Provider"
+                      className="w-full rounded border border-white/15 bg-black/60 px-1.5 py-0.5 text-xs text-white/90 outline-none focus:border-hud"
+                      style={{ colorScheme: "dark" }}
+                      value={r.value}
+                      onChange={(e) => onChangeProvider?.(e.target.value)}
+                    >
+                      {config.choices.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}
+                        </option>
+                      ))}
+                      {!config.choices.some((c) => c.value === r.value) && (
+                        <option value={r.value}>{r.value}</option>
+                      )}
+                    </select>
+                  </dd>
+                </div>
+                {config.key_env && (
+                  <p className={config.key_ok ? "text-xs text-emerald-400" : "text-xs text-amber-400"}>
+                    {config.key_ok
+                      ? `${config.key_env} set`
+                      : `${config.key_env} missing — add it to .env, restart the dashboard`}
+                  </p>
+                )}
+                {providerError && <p className="text-xs text-red-400">{providerError}</p>}
+              </div>
+            ) : (
+              <div key={r.label} className="flex justify-between gap-3">
+                <dt className="text-white/50">{r.label}</dt>
+                <dd className="text-right text-white/90">{r.value}</dd>
+              </div>
+            ),
+          )}
         </dl>
       </section>
     </div>

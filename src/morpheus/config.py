@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -536,6 +537,26 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
     cfg.provider = app
 
 
+def _load_dotenv() -> None:
+    """Read a project `.env` into the environment without overriding it.
+
+    Keys are still read from the environment at call time (README); `.env`
+    is only a convenience so a copy of `.env.example` works in interactive
+    runs. Test runs skip it: a developer's real keys must never change what
+    the suite asserts.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from dotenv import load_dotenv
+    except ImportError:  # pragma: no cover - a declared dependency
+        return
+    # The working directory first (running inside a project), then the
+    # checkout root next to src/. load_dotenv never overrides the shell.
+    load_dotenv(Path.cwd() / ".env")
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+
 def load_config(
     path: str | Path | None = None,
     overrides: dict[str, Any] | None = None,
@@ -544,6 +565,7 @@ def load_config(
     """Built-in defaults, then the config files, the environment and
     `overrides`. `app_provider` is the planner the app chose (`serve
     --app-provider`): see `_app_provider`."""
+    _load_dotenv()
     cfg = Config()
     named: set[str] = set()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
@@ -626,3 +648,43 @@ def split_spec(spec: str) -> tuple[str, str]:
     if not sep:
         return vendor.strip().lower(), ""
     return vendor.strip().lower(), rest.strip()
+
+
+# A provider spec is a vendor:model string: the letters, digits and
+# separators models actually use. Nothing else may reach the config file,
+# so a crafted value can never close the quotes or inject a TOML table.
+_PROVIDER_VALUE = re.compile(r"^[A-Za-z0-9._/:+\- ]+$")
+
+
+def save_provider(spec: str, path: str | Path | None = None) -> Path:
+    """Persist `provider = "spec"` in the user config and return its path.
+
+    Only the top-level `provider` line is touched: every other setting and
+    every table stays byte-for-byte as it was. With no path the default
+    user config is used (CONFIG_PATHS[0]); an explicit path (the dashboard's
+    `--config`) keeps full trust and is written as-is.
+    """
+    if not _PROVIDER_VALUE.match(spec):
+        raise ValueError(f"invalid provider spec: {spec!r}")
+    target = Path(path).expanduser() if path is not None else CONFIG_PATHS[0]
+    line = f'provider = "{spec}"\n'
+    lines = target.read_text(encoding="utf-8-sig").splitlines(keepends=True) if target.is_file() else []
+    # Only a top-level provider line (before any [table]) is the setting; a
+    # key inside a table belongs to that table and must not be touched.
+    table_at = next((i for i, ln in enumerate(lines) if ln.lstrip().startswith("[")), len(lines))
+    replaced = False
+    for i in range(table_at):
+        if re.match(r"^\s*provider\s*=", lines[i]):
+            lines[i] = line
+            replaced = True
+            break
+    if not replaced:
+        if table_at < len(lines):
+            lines.insert(table_at, line)
+        else:
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += "\n"
+            lines.append(line)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("".join(lines), encoding="utf-8")
+    return target

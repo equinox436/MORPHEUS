@@ -18,7 +18,8 @@ export default function App() {
   const [taskError, setTaskError] = useState(null);
   const [apiUp, setApiUp] = useState(false);
   const [stats, setStats] = useState(null);
-  const [configRows, setConfigRows] = useState(null);
+  const [config, setConfig] = useState(null);
+  const [providerError, setProviderError] = useState(null);
   const [voiceOn, setVoiceOn] = useState(() => {
     try {
       return localStorage.getItem("morpheus.voice") !== "0";
@@ -80,7 +81,7 @@ export default function App() {
       // Config rides the same poll: a fetch missed while the sidecar was
       // restarting heals on the next tick instead of staying mock forever.
       const cfgData = await api("/api/config");
-      if (cfgData) setConfigRows(cfgData.rows);
+      if (cfgData) setConfig(cfgData);
     } catch {
       // Sidecar gone: keep the last snapshot.
     }
@@ -190,6 +191,29 @@ export default function App() {
     [refreshTasks],
   );
 
+  // Switch the planner (the provider dropdown): the sidecar validates the
+  // key, writes provider to the config file and points future runs at it —
+  // no restart. A rejected switch keeps config as it is, so the controlled
+  // dropdown snaps back and the error line says why.
+  const changeProvider = useCallback(async (value) => {
+    setProviderError(null);
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: value }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setProviderError(data?.error || "could not switch provider");
+        return;
+      }
+      setConfig(data.config);
+    } catch {
+      setProviderError("sidecar unreachable");
+    }
+  }, []);
+
   // The command bar (typed or spoken) is conversation-only: the sidecar
   // runs it and the transcript lands in /api/conversation, but no Reminders
   // row is booked — only Task Planning creates those. While the same text is
@@ -211,7 +235,12 @@ export default function App() {
       <div className="relative z-10 flex min-h-screen flex-col gap-2 p-3 md:h-full md:min-h-0 md:gap-3 md:p-4">
         <Header />
         <main className="grid min-h-0 flex-1 grid-cols-1 gap-2 md:grid-cols-[240px_1fr_280px] md:gap-3 xl:grid-cols-[300px_1fr_360px]">
-          <LeftPanel stats={stats} configRows={configRows} />
+          <LeftPanel
+            stats={stats}
+            config={config}
+            providerError={providerError}
+            onChangeProvider={changeProvider}
+          />
           <div className="relative min-h-[280px] min-w-0 md:min-h-0">
             <Hologram />
           </div>

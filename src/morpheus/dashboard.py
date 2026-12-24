@@ -11,6 +11,7 @@ backed by the same SQLite store the brain reads:
     POST   /api/tasks/clear         {"status": queued|done} bulk remove
     GET    /api/stats               CPU/RAM/battery/network/temperature
     GET    /api/config              provider/decider/stt rows for the UI
+    POST   /api/config              {"provider": "gemini:model"} switch planner
     GET    /api/conversation        the live run transcript
     POST   /api/stt                 raw PCM -> {"text"} (the orb's ears)
 
@@ -59,6 +60,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from .config import CONFIG_PATHS, save_provider, split_spec
+from .first_model import LOCAL_DEFAULT, default_model
+from .providers import VENDORS
 from .tasks import TaskStore
 
 try:  # dashboard-only dependency: without it the API works, stats answer off
@@ -516,19 +520,113 @@ def api_stats(request: Request) -> JSONResponse:
     )
 
 
+# Vendors whose key is optional (local gateways): switching to one never
+# needs a key in the environment.
+_OPTIONAL_KEY = frozenset({"ollama", "lmstudio", "vllm", "openai-compatible"})
+# A provider spec reaches the config file as a quoted TOML string: only the
+# characters models actually use are allowed (no quotes, no newlines).
+_PROVIDER_SPEC = re.compile(r"^[A-Za-z0-9._/:+\- ]+$")
+
+
+def _provider_choices(cfg) -> list[dict[str, str]]:
+    """The selectable providers: the local default and the free cloud tier.
+
+    Built from first_model so the picker offers exactly what automatic
+    picking would choose; anything else (a model named by hand) is appended
+    so the running provider is always selectable.
+    """
+    choices = [
+        {"value": f"ollama:{LOCAL_DEFAULT}", "label": "Ollama · local · free"},
+        {"value": f"gemini:{default_model('gemini')}", "label": "Gemini · free tier"},
+    ]
+    current = str(cfg.provider)
+    if current not in {c["value"] for c in choices}:
+        choices.append({"value": current, "label": current})
+    return choices
+
+
+def _key_status(cfg, vendor: str) -> tuple[str | None, bool]:
+    """(env var name the vendor reads, whether a key is present).
+
+    Local gateways need no key: no name to show, nothing to be missing.
+    """
+    if vendor not in cfg.key_envs or vendor in _OPTIONAL_KEY:
+        return None, True
+    names = cfg.key_envs[vendor]
+    return (names[0] if names else None), cfg.api_key(vendor) is not None
+
+
+def _config_payload(cfg) -> dict:
+    vendor, _ = split_spec(str(cfg.provider))
+    key_env, key_ok = _key_status(cfg, vendor)
+    return {
+        "rows": [
+            {"label": "Provider", "value": str(cfg.provider)},
+            {"label": "Decider", "value": str(cfg.decider)},
+            {"label": "STT", "value": str(cfg.stt or "off")},
+            {"label": "Language", "value": str(cfg.stt_language or "auto")},
+            {"label": "Drive", "value": "allowed" if getattr(cfg, "drive_allowed", False) else "blocked"},
+        ],
+        "provider": str(cfg.provider),
+        "key_env": key_env,
+        "key_ok": key_ok,
+        "choices": _provider_choices(cfg),
+    }
+
+
 async def api_config(request: Request) -> JSONResponse:
+    return JSONResponse(_config_payload(request.app.state.cfg))
+
+
+async def api_config_set(request: Request) -> JSONResponse:
+    """Switch the planner: validate, require its key, persist, take effect.
+
+    Tasks run as `morpheus run` subprocesses with the sidecar's environment
+    and a fresh load_config(), so the file written here is what the next
+    task reads — no sidecar restart. MORPHEUS_PROVIDER (the environment)
+    still wins over the file, so an override is refused here instead of
+    silently ignored.
+    """
     cfg = request.app.state.cfg
-    return JSONResponse(
-        {
-            "rows": [
-                {"label": "Provider", "value": str(cfg.provider)},
-                {"label": "Decider", "value": str(cfg.decider)},
-                {"label": "STT", "value": str(cfg.stt or "off")},
-                {"label": "Language", "value": str(cfg.stt_language or "auto")},
-                {"label": "Drive", "value": "allowed" if getattr(cfg, "drive_allowed", False) else "blocked"},
-            ]
-        }
-    )
+    if cfg is None:
+        return JSONResponse({"ok": False, "error": "no config loaded"}, status_code=503)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    spec = str((body or {}).get("provider", "")).strip()
+    if not _PROVIDER_SPEC.fullmatch(spec):
+        return JSONResponse({"ok": False, "error": "invalid provider spec"}, status_code=400)
+    vendor, rest = split_spec(spec)
+    if vendor not in VENDORS:
+        return JSONResponse({"ok": False, "error": f"unknown provider {vendor!r}"}, status_code=400)
+    if not rest:
+        return JSONResponse({"ok": False, "error": "a model is required: vendor:model"}, status_code=400)
+    if os.environ.get("MORPHEUS_PROVIDER"):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "MORPHEUS_PROVIDER is set in the environment and overrides the config; unset it to switch here",
+            },
+            status_code=400,
+        )
+    key_env, key_ok = _key_status(cfg, vendor)
+    if key_env and not key_ok:
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": f"{key_env} is not set — put it in .env and restart the dashboard",
+            },
+            status_code=400,
+        )
+    try:
+        save_provider(spec, getattr(request.app.state, "config_path", None))
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": f"cannot write config: {exc}"}, status_code=500)
+    cfg.provider = spec
+    return JSONResponse({"ok": True, "config": _config_payload(cfg)})
 
 
 def _find_dist(explicit: str | None) -> Path | None:
@@ -543,7 +641,14 @@ def _find_dist(explicit: str | None) -> Path | None:
     return None
 
 
-def create_app(db_path: Path, *, cfg=None, dist: Path | None = None, dry_run: bool = False) -> Starlette:
+def create_app(
+    db_path: Path,
+    *,
+    cfg=None,
+    dist: Path | None = None,
+    dry_run: bool = False,
+    config_path: str | Path | None = None,
+) -> Starlette:
     routes = [
         Route("/api/tasks", api_tasks, methods=["GET"]),
         Route("/api/tasks", api_add, methods=["POST"]),
@@ -553,6 +658,7 @@ def create_app(db_path: Path, *, cfg=None, dist: Path | None = None, dry_run: bo
         Route("/api/tasks/{id:int}", api_delete, methods=["DELETE"]),
         Route("/api/stats", api_stats, methods=["GET"]),
         Route("/api/config", api_config, methods=["GET"]),
+        Route("/api/config", api_config_set, methods=["POST"]),
         Route("/api/conversation", api_conversation, methods=["GET"]),
         Route("/api/stt", api_stt, methods=["POST"]),
     ]
@@ -573,6 +679,9 @@ def create_app(db_path: Path, *, cfg=None, dist: Path | None = None, dry_run: bo
     )
     app.state.db_path = db_path
     app.state.cfg = cfg
+    # Where POST /api/config writes the chosen provider (the --config path
+    # when one was given, else the default user config).
+    app.state.config_path = Path(config_path).expanduser() if config_path else CONFIG_PATHS[0]
     app.state.conversation = Conversation()
     app.state.net_lock = threading.Lock()
     app.state.net_sample = None
@@ -580,12 +689,20 @@ def create_app(db_path: Path, *, cfg=None, dist: Path | None = None, dry_run: bo
     return app
 
 
-def serve_dashboard(cfg, *, port: int, open_browser: bool, dist: str | None, dry_run: bool) -> int:
+def serve_dashboard(
+    cfg,
+    *,
+    port: int,
+    open_browser: bool,
+    dist: str | None,
+    dry_run: bool,
+    config_path: str | Path | None = None,
+) -> int:
     import uvicorn
 
     db_path = Path(cfg.data_dir) / "tasks.sqlite"
     built = _find_dist(dist)
-    app = create_app(db_path, cfg=cfg, dist=built, dry_run=dry_run)
+    app = create_app(db_path, cfg=cfg, dist=built, dry_run=dry_run, config_path=config_path)
     url = f"http://127.0.0.1:{port}"
     print(f"MORPHEUS dashboard: {url}")
     if built is None:
