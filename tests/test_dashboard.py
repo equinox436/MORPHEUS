@@ -182,6 +182,17 @@ def test_stats_shape(client: TestClient):
             ("MORPHEUS", "⚠ finished but unverified — I said: opened Notepad"),
         ),
         ("result: stuck after 1 turn(s): no progress", ("MORPHEUS", "⚠ no progress")),
+        (
+            "result: timeout after 5 turn(s), 3 command(s)",
+            (
+                "MORPHEUS",
+                "⚠ timed out after 5 rounds (3 commands) without finishing — say continue to keep going",
+            ),
+        ),
+        (
+            "result: stopped after 2 turn(s), 1 command(s)",
+            ("MORPHEUS", "⚠ stopped — say continue to resume"),
+        ),
         ("error: no key for provider", ("MORPHEUS", "✗ no key for provider")),
     ],
 )
@@ -323,6 +334,42 @@ def test_conversation_ring_is_bounded():
     for i in range(5):
         ring.add("You", str(i))
     assert [m["text"] for m in ring.list()] == ["2", "3", "4"]
+
+
+def test_cmd_for_rides_recent_history(tmp_path: Path):
+    conv = Conversation(cap=30)
+    conv.add("You", "hello there")
+    conv.add("MORPHEUS", "hi — what can I do?")
+    conv.add("MORPHEUS", "▸ type hi")  # machine steps are noise for chat
+    conv.add("MORPHEUS", "✗ boom")  # failures are noise too
+    runner = TaskRunner(tmp_path / "tasks.sqlite", conv)
+
+    cmd = runner._cmd_for("how are you")
+    assert "--history" in cmd
+    history = cmd[cmd.index("--history") + 1]
+    assert "You: hello there" in history
+    assert "MORPHEUS: hi — what can I do?" in history
+    assert "▸" not in history
+    assert "✗" not in history
+
+
+def test_cmd_for_history_is_optional(tmp_path: Path):
+    runner = TaskRunner(tmp_path / "tasks.sqlite", Conversation())
+    assert "--history" not in runner._cmd_for("hello")
+
+
+def test_cmd_for_history_caps_at_twelve_lines(tmp_path: Path):
+    conv = Conversation(cap=30)
+    for i in range(15):
+        conv.add("You", f"msg {i}")
+    runner = TaskRunner(tmp_path / "tasks.sqlite", conv)
+
+    cmd = runner._cmd_for("hello")
+    history = cmd[cmd.index("--history") + 1]
+    lines = history.splitlines()
+    assert len(lines) == 12
+    assert "msg 0" not in history
+    assert "msg 14" in history
 
 
 def test_time_passes_for_stats_sample():

@@ -19,7 +19,13 @@ export default function App() {
   const [apiUp, setApiUp] = useState(false);
   const [stats, setStats] = useState(null);
   const [configRows, setConfigRows] = useState(null);
-  const [voiceOn, setVoiceOn] = useState(true);
+  const [voiceOn, setVoiceOn] = useState(() => {
+    try {
+      return localStorage.getItem("morpheus.voice") !== "0";
+    } catch {
+      return true;
+    }
+  });
   const voicesRef = useRef([]);
   const spokenRef = useRef(0);
   const convSeenRef = useRef(false);
@@ -100,11 +106,16 @@ export default function App() {
 
   useEffect(() => {
     if (!voiceOn) window.speechSynthesis?.cancel();
+    try {
+      localStorage.setItem("morpheus.voice", voiceOn ? "1" : "0");
+    } catch {
+      /* storage unavailable: the default stands */
+    }
   }, [voiceOn]);
 
   // Speak every MORPHEUS reply that lands after the baseline (text still
-  // shows in the panel either way). "▸" lines are machine steps — shown,
-  // not read aloud.
+  // shows in the panel either way). "▸" lines are machine steps and "✗"
+  // lines are failures — shown, not read aloud.
   useEffect(() => {
     const fresh = messages.slice(spokenRef.current);
     if (fresh.length === 0) return;
@@ -114,7 +125,7 @@ export default function App() {
     if (fresh.some((m) => m.from === "You")) syn.cancel(); // new turn: flush stale replies
     if (!voiceOn) return;
     for (const m of fresh) {
-      if (m.from !== "MORPHEUS" || m.text.startsWith("▸")) continue;
+      if (m.from !== "MORPHEUS" || m.text.startsWith("▸") || m.text.startsWith("✗")) continue;
       const utter = new SpeechSynthesisUtterance(cleanSpeech(m.text));
       const voice = pickVoice(voicesRef.current);
       if (voice) {

@@ -126,6 +126,15 @@ def _result_line(body: str) -> str:
             f"⚠ stopped at the {turns}-round limit after {commands} commands "
             "without finishing — run it again to continue"
         )
+    if status == "timeout":
+        return (
+            f"⚠ timed out after {turns} rounds ({commands} commands) "
+            "without finishing — say continue to keep going"
+        )
+    if status == "stopped":
+        return "⚠ stopped — say continue to resume"
+    if status == "stuck":
+        return "⚠ no progress"
     if status == "asked":
         return "⚠ waiting for your confirmation"
     if status == "unverified":
@@ -223,6 +232,15 @@ class TaskRunner:
 
     def _cmd_for(self, text: str) -> list[str]:
         cmd = [sys.executable, "-m", "morpheus", "run", "--text", text]
+        # Recent conversation rides along so small talk can carry the thread.
+        # Machine steps (▸) and failures (✗) are noise for a chat reply.
+        recent = [
+            f'{m["from"]}: {m["text"][:300]}'
+            for m in self.conversation.list()[-12:]
+            if not m["text"].startswith(("▸", "✗"))
+        ]
+        if recent:
+            cmd += ["--history", "\n".join(recent)]
         return cmd + (["--dry-run"] if self.dry_run else ["--live", "--yes-live", "--no-confirm"])
 
     def _stream(self, cmd: list[str]) -> tuple[int, bool]:

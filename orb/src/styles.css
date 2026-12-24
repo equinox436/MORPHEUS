@@ -72,3 +72,65 @@ body,
 .orb-menu button:hover {
   background: rgba(34, 211, 238, 0.16);
 }
+
+/* Live transcription: rolling words while the mic is open. */
+.orb-caption {
+  margin-top: 6px;
+  max-width: 216px;
+  font-size: 10px;
+  line-height: 1.5;
+  letter-spacing: 0.06em;
+  color: #e0f7fa;
+  text-align: center;
+  text-shadow: 0 0 6px rgba(34, 211, 238, 0.4);
+}
+
+/* Confirmation step: the transcript waits here — say "do it", hit send, or
+   press Enter; Esc or discard drops it. */
+.orb-confirm {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 224px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  background: rgba(0, 0, 0, 0.92);
+  border: 1px solid #164e63;
+  border-radius: 8px;
+}
+
+.orb-confirm-text {
+  max-height: 54px;
+  overflow: hidden;
+  font-size: 10px;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  color: #e0f7fa;
+  word-break: break-word;
+}
+
+.orb-confirm-row {
+  display: flex;
+  gap: 6px;
+}
+
+.orb-confirm-row button {
+  flex: 1;
+  background: transparent;
+  border: 1px solid #164e63;
+  border-radius: 6px;
+  padding: 4px 6px;
+  color: #a5f3fc;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.orb-confirm-row button:hover {
+  background: rgba(34, 211, 238, 0.16);
+}

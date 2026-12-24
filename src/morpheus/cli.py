@@ -1074,13 +1074,16 @@ async def _run_async(args, cfg: Config) -> int:
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
-        # Small talk answers itself: no model call, no screenshot, no typing
-        # into whatever window has focus (a weak planner reads "hello there"
-        # as "type this somewhere"). An explicit --provider keeps the full
-        # loop — fake:demo exercises it on purpose.
+        # Small talk answers itself: no screenshot, no typing into whatever
+        # window has focus (a weak planner reads "hello there" as "type this
+        # somewhere"). With the sidecar's recent conversation it is a real
+        # chat call — a short reply that remembers the thread — and the
+        # canned line takes over whenever that call is not available. An
+        # explicit --provider keeps the full loop — fake:demo exercises it.
         if not args.provider and (reply := _smalltalk_reply(task_text)):
+            chat = await _smalltalk_chat(provider, getattr(args, "history", None), task_text)
             out(f"task: {task_text}")
-            out(f'say: "{reply}"')
+            out(f'say: "{chat or reply}"')
             out("result: done after 0 turn(s), 0 command(s): small talk")
             return 0
         # The database outlives this process. A new request owns its notes,
@@ -1162,6 +1165,55 @@ def _smalltalk_reply(text: str) -> str | None:
     if low.startswith(("thanks", "thank you", "thx", "cheers")):
         return "You're welcome."
     return "Hello. What can I do for you?"
+
+
+_CHAT_SYSTEM = (
+    "You are Morpheus, a desktop assistant chatting casually with your user. "
+    "Answer exactly as you would say it out loud: natural, friendly, first "
+    "person, one to three sentences, with the conversation so far in mind. "
+    "Never output commands, code, stage directions or a say prefix — only "
+    "the words you speak."
+)
+
+
+def _spoken_reply(raw: object) -> str | None:
+    """The words to say out of a model answer; None when it says nothing."""
+    text = " ".join(str(raw or "").split()).strip()
+    m = re.match(r'^say\s+"(.*)"$', text, re.I) or re.match(r"^say\s+(.*)$", text, re.I)
+    if m:
+        text = m.group(1).strip().strip('"')
+    text = text.lstrip("▸✓⚠✗ ").strip()
+    return text[:400] or None
+
+
+async def _smalltalk_chat(provider, history: str | None, text: str) -> str | None:
+    """A short model reply for small talk with the recent conversation in
+    mind; None = use the canned line (no history, a scripted provider, or
+    the call failed). Chat only: no screenshot, no commands, nothing runs."""
+    if not history or str(getattr(provider, "name", "")).startswith("fake:"):
+        return None
+    from .types import Message
+
+    msgs = [Message(role="system", content=_CHAT_SYSTEM)]
+    for line in str(history).splitlines()[-12:]:
+        if line.startswith("You: "):
+            msgs.append(Message(role="user", content=line[5:][:300]))
+        elif line.startswith("MORPHEUS: "):
+            msgs.append(Message(role="assistant", content=line[10:][:300]))
+    if msgs[-1].role == "user" and msgs[-1].content == text:
+        msgs.pop()  # the sidecar already logged this utterance
+    msgs.append(Message(role="user", content=text))
+
+    async def ask() -> str:
+        parts: list[str] = []
+        async for delta in provider.stream(msgs, max_tokens=160):
+            parts.append(str(delta))
+        return "".join(parts)
+
+    try:
+        return _spoken_reply(await asyncio.wait_for(ask(), timeout=45.0))
+    except Exception:
+        return None
 
 
 async def _voice_start(args, cfg: Config, decider, brain, out):
@@ -1527,6 +1579,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
     )
     r.add_argument("--text", help="task text")
+    r.add_argument(
+        "--history",
+        default=None,
+        help="recent conversation lines (sidecar chat context for small talk)",
+    )
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(

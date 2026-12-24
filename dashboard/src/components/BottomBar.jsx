@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import SectionTitle from "./SectionTitle.jsx";
 import { createTranscriber } from "../voice/transcriber.js";
+import { splitConfirm } from "../voice/confirm.js";
 
 function HandSkeleton() {
   return (
@@ -63,15 +64,105 @@ export default function BottomBar({
   const [text, setText] = useState("");
   const [taskText, setTaskText] = useState("");
   const [listening, setListening] = useState(false);
+  const [confirming, setConfirming] = useState(false); // review window open
   const recRef = useRef(null);
   const transRef = useRef(null);
+  const inputRef = useRef(null);
+  const textRef = useRef("");
+  const lastHeardRef = useRef(0);
+  const manualRef = useRef(false); // the user closed the mic by hand
+  const discardRef = useRef(false); // Esc: throw the utterance away
+  const sessionDeadRef = useRef(false); // no more sessions this round
+  const graceAtRef = useRef(0); // 0 = not reviewing yet
+  const editedRef = useRef(false); // the user took the box over
+
+  // Chrome closes an utterance after its own short pause; a pause this long
+  // on top of that lands at ~2.5–3 s of silence, so a thinking gap mid-
+  // sentence no longer cuts the speaker off.
+  const PAUSE_MS = 1800;
+  // The confirmation step: after a pause the words sit visible for review —
+  // say "do it", press Enter, or let the window close and they fire.
+  const GRACE_MS = 3500;
+
+  const updateText = (v) => {
+    textRef.current = v;
+    setText(v);
+  };
+
+  const killSession = () => {
+    sessionDeadRef.current = true;
+    try {
+      recRef.current?.stop();
+    } catch {
+      /* already ended */
+    }
+  };
+
+  const resetVoice = () => {
+    killSession();
+    graceAtRef.current = 0;
+    manualRef.current = false;
+    discardRef.current = false;
+    editedRef.current = false;
+    setListening(false);
+    setConfirming(false);
+  };
+
+  const sendText = (t) => {
+    killSession();
+    if (!t) {
+      resetVoice();
+      return;
+    }
+    if (!apiUp) {
+      // No sidecar yet: keep the words on screen, wait for a manual Send.
+      setListening(false);
+      setConfirming(true);
+      return;
+    }
+    onSend(t);
+    updateText("");
+    resetVoice();
+  };
+
+  const finishSpeaking = (discard = false) => {
+    manualRef.current = true;
+    discardRef.current = discard;
+    try {
+      recRef.current?.stop();
+    } catch {
+      /* already ended — onend decides */
+    }
+  };
 
   const sendCommand = (e) => {
     e.preventDefault();
+    if (confirming) {
+      sendText(textRef.current.trim()); // Enter during review sends right away
+      return;
+    }
+    if (listening) {
+      finishSpeaking(); // Enter while speaking = finish speaking
+      return;
+    }
     const t = text.trim();
     if (!t) return;
     onSend(t);
-    setText("");
+    updateText("");
+  };
+
+  const onBarKeyDown = (e) => {
+    if (e.key !== "Escape") return;
+    if (listening) {
+      e.preventDefault();
+      finishSpeaking(true); // cancel: drop what was heard
+    } else if (confirming) {
+      e.preventDefault();
+      updateText("");
+      setConfirming(false);
+      graceAtRef.current = 0;
+      editedRef.current = false;
+    }
   };
 
   const addTask = async (e) => {
@@ -82,14 +173,16 @@ export default function BottomBar({
     if (ok) setTaskText("");
   };
 
-  // Voice lives on the command bar only: one click is one turn — speak, and
-  // the transcript is sent on its own when Chrome closes the utterance.
-  // The Task Planning card is typing-only.
+  // Voice lives on the command bar only: one click opens the mic and the
+  // words stream into the box as they are heard. Say "do it" to fire the
+  // command, click the mic or press Enter to finish early (optional), or
+  // just pause — the transcript gets a short review window and then goes
+  // on its own. The Task Planning card is typing-only.
   const toggleMic = () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
     if (listening) {
-      recRef.current?.stop();
+      finishSpeaking(); // click = finish speaking now
       return;
     }
     const rec = new SR();
@@ -101,24 +194,102 @@ export default function BottomBar({
     // its own copy, so heard words only ever grow and empty events never wipe.
     const heard = createTranscriber();
     transRef.current = heard;
-    rec.onresult = (ev) => {
-      const merged = heard.feed(ev.results, ev.resultIndex);
-      if (merged) setText(merged);
+    sessionDeadRef.current = false;
+    graceAtRef.current = 0;
+    manualRef.current = false;
+    discardRef.current = false;
+    editedRef.current = false;
+    setConfirming(false);
+    lastHeardRef.current = Date.now();
+
+    const closeGrace = (said) => {
+      // The review window is over: fire it unless the user took the box over.
+      if (editedRef.current || document.activeElement === inputRef.current) {
+        sessionDeadRef.current = true; // manual from here: Enter sends, Esc drops
+        setListening(false);
+        return;
+      }
+      sendText(said);
     };
-    rec.onend = () => {
-      setListening(false);
-      const said = heard.text();
-      if (!said) return;
-      if (apiUp) {
-        // Turn complete: queue it without a manual Send click.
-        onSend(said);
-        setText("");
-      } else {
-        // No sidecar: keep the words visible instead of losing them.
-        setText(said);
+
+    const finalize = () => {
+      if (sessionDeadRef.current) return;
+      const said = (transRef.current?.text() || "").trim();
+      if (discardRef.current) {
+        updateText("");
+        resetVoice();
+        return;
+      }
+      if (!said) {
+        resetVoice();
+        return;
+      }
+      const { body, confirm } = splitConfirm(said);
+      if (confirm) {
+        // Verbal confirmation: "…do it" fires now — the phrase never travels.
+        sendText(body || textRef.current.trim());
+        return;
+      }
+      updateText(said);
+      if (graceAtRef.current > 0) {
+        closeGrace(said); // the window ran out (or the user closed the mic)
+        return;
+      }
+      if (manualRef.current) {
+        sendText(said); // manual finish: fire right away, like a Send click
+        return;
+      }
+      // First pause: the confirmation step opens — the words stay visible
+      // and the mic keeps listening for a spoken "do it".
+      setConfirming(true);
+      graceAtRef.current = Date.now() + GRACE_MS;
+      try {
+        rec.start();
+      } catch {
+        closeGrace(said);
       }
     };
-    rec.onerror = () => setListening(false);
+
+    rec.onresult = (ev) => {
+      lastHeardRef.current = Date.now();
+      const merged = heard.feed(ev.results, ev.resultIndex);
+      if (merged) updateText(merged);
+    };
+    rec.onend = () => {
+      if (sessionDeadRef.current) return;
+      const now = Date.now();
+      if (
+        !manualRef.current &&
+        (now - lastHeardRef.current < PAUSE_MS || now < graceAtRef.current)
+      ) {
+        // A pause mid-speech, or the review window is still open: keep going.
+        try {
+          rec.start();
+        } catch {
+          setTimeout(() => {
+            if (sessionDeadRef.current) return;
+            if (manualRef.current) {
+              finalize();
+              return;
+            }
+            try {
+              rec.start();
+            } catch {
+              finalize();
+            }
+          }, 350);
+        }
+        return;
+      }
+      finalize();
+    };
+    rec.onerror = (ev) => {
+      const err = ev && ev.error;
+      if (err === "not-allowed" || err === "service-not-allowed" || err === "audio-capture") {
+        manualRef.current = true; // the mic is unusable: end the round
+      }
+      // "no-speech"/"aborted" fall through to onend, which decides.
+    };
     recRef.current = rec;
     try {
       rec.start();
@@ -127,6 +298,32 @@ export default function BottomBar({
       setListening(false);
     }
   };
+
+  // Enter/Esc work even when the box is not focused: Enter sends during the
+  // review window (or finishes speaking), Esc drops whatever is pending.
+  useEffect(() => {
+    if (!listening && !confirming) return undefined;
+    const onKey = (e) => {
+      const tag = e.target && e.target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return; // the box handles its own keys
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (confirming) sendText(textRef.current.trim());
+        else finishSpeaking();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (listening) finishSpeaking(true);
+        else {
+          updateText("");
+          setConfirming(false);
+          graceAtRef.current = 0;
+          editedRef.current = false;
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [listening, confirming, apiUp]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const running = tasks.find((t) => t.id === runningId);
   // Everything not done and not currently running still waits its turn —
@@ -156,7 +353,12 @@ export default function BottomBar({
         <button
           type="button"
           onClick={toggleMic}
-          aria-label="Speak a command"
+          aria-label={listening ? "Finish speaking" : "Speak a command"}
+          title={
+            listening
+              ? "Finish speaking — or just say “do it” (Enter also works)"
+              : "Speak a command"
+          }
           className={`flex shrink-0 transition-colors ${
             listening ? "animate-pulse text-hud" : "text-hud/80 hover:text-hud"
           }`}
@@ -170,15 +372,32 @@ export default function BottomBar({
             strokeLinecap="round"
             aria-hidden
           >
-            <rect x="9" y="3" width="6" height="11" rx="3" />
-            <path d="M5 11a7 7 0 0 0 14 0" />
-            <path d="M12 18v3" />
+            {listening ? (
+              <rect x="7" y="7" width="10" height="10" rx="2" />
+            ) : (
+              <>
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M5 11a7 7 0 0 0 14 0" />
+                <path d="M12 18v3" />
+              </>
+            )}
           </svg>
         </button>
         <input
+          ref={inputRef}
           value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={listening ? "Listening…" : "Type your command…"}
+          onChange={(e) => {
+            updateText(e.target.value);
+            if (confirming) editedRef.current = true; // the user took over: no auto-send
+          }}
+          onKeyDown={onBarKeyDown}
+          placeholder={
+            confirming
+              ? "Transcribed — say “do it” to send · Enter sends · Esc discards"
+              : listening
+                ? "Listening… say “do it” when done · click mic or Enter to finish"
+                : "Type your command…"
+          }
           className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-white/30"
         />
         <button
