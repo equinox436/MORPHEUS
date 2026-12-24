@@ -101,6 +101,45 @@ def test_command_runs_without_tracking(client: TestClient):
     ]
 
 
+def test_stt_endpoint(client: TestClient):
+    client.app.state.cfg.stt = "fake:hello there"
+    # 32000 bytes of s16le = 1 s at 16 kHz; FakeSTT grows words with length.
+    r = client.post("/api/stt?rate=16000", content=b"\x00\x00" * 16000)
+    assert r.status_code == 200 and r.json() == {"text": "hello there"}
+    # Empty bodies and nonsense rates are refused before any model loads.
+    assert client.post("/api/stt", content=b"").status_code == 400
+    assert client.post("/api/stt?rate=abc", content=b"\x00\x00").status_code == 400
+    assert client.post("/api/stt?rate=1000", content=b"\x00\x00").status_code == 400
+    assert client.post("/api/stt?rate=16000", content=b"\x00" * (13 << 20)).status_code == 413
+
+
+def test_cors_for_the_orb(client: TestClient):
+    # The Tauri webview (http://tauri.localhost) and the orb's dev server are
+    # cross-origin to the sidecar; preflights must pass for the orb to work.
+    pre = client.options(
+        "/api/stt",
+        headers={
+            "Origin": "http://tauri.localhost",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert pre.status_code == 200
+    assert pre.headers["access-control-allow-origin"] == "http://tauri.localhost"
+    get = client.get("/api/tasks", headers={"Origin": "http://localhost:5183"})
+    assert get.headers["access-control-allow-origin"] == "http://localhost:5183"
+
+
+def test_stt_endpoint_without_provider(tmp_path: Path):
+    from starlette.testclient import TestClient as TC
+
+    from morpheus.dashboard import create_app as _create
+
+    app = _create(tmp_path / "t.sqlite", cfg=None)
+    with TC(app) as c:
+        assert c.post("/api/stt", content=b"\x00\x00").status_code == 503
+
+
 def test_config_rows(client: TestClient):
     rows = client.get("/api/config").json()["rows"]
     assert [r["label"] for r in rows] == ["Provider", "Decider", "STT", "Language", "Drive"]

@@ -12,6 +12,7 @@ backed by the same SQLite store the brain reads:
     GET    /api/stats               CPU/RAM/battery/network/temperature
     GET    /api/config              provider/decider/stt rows for the UI
     GET    /api/conversation        the live run transcript
+    POST   /api/stt                 raw PCM -> {"text"} (the orb's ears)
 
 Tasks added through the API run one at a time in a background thread by
 spawning
@@ -52,6 +53,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from starlette.applications import Starlette
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
@@ -414,6 +416,44 @@ async def api_conversation(request: Request) -> JSONResponse:
     return JSONResponse({"messages": request.app.state.conversation.list()})
 
 
+# ~100 s of 48 kHz mono s16le; the orb records far shorter utterances.
+MAX_PCM = 12 << 20
+
+
+async def api_stt(request: Request) -> JSONResponse:
+    """Transcribe raw PCM with the configured STT provider — the orb's ears.
+
+    Body: little-endian mono PCM s16le; `?rate=` its sample rate (16000).
+    Returns {"text": ...}; an empty text means the provider heard nothing.
+    """
+    cfg = request.app.state.cfg
+    spec = getattr(cfg, "stt", "") if cfg is not None else ""
+    if not spec:
+        return JSONResponse({"error": "no STT provider configured"}, status_code=503)
+    pcm = await request.body()
+    if not pcm:
+        return JSONResponse({"error": "audio body is required"}, status_code=400)
+    if len(pcm) > MAX_PCM:
+        return JSONResponse({"error": "audio too long"}, status_code=413)
+    try:
+        rate = int(request.query_params.get("rate", "16000"))
+    except ValueError:
+        return JSONResponse({"error": "rate must be an integer"}, status_code=400)
+    if not 8_000 <= rate <= 48_000:
+        return JSONResponse({"error": "rate must be between 8000 and 48000"}, status_code=400)
+    from .audio.stt import AudioTooLong, MissingSTTKey, make_stt  # lazy: keeps boot light
+
+    try:
+        text = await make_stt(spec, cfg).transcribe(pcm, rate)
+    except MissingSTTKey as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except AudioTooLong as exc:
+        return JSONResponse({"error": str(exc)}, status_code=413)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+    return JSONResponse({"text": text})
+
+
 def _cpu_temp() -> float | None:
     try:
         for entries in psutil.sensors_temperatures().values():
@@ -496,10 +536,23 @@ def create_app(db_path: Path, *, cfg=None, dist: Path | None = None, dry_run: bo
         Route("/api/stats", api_stats, methods=["GET"]),
         Route("/api/config", api_config, methods=["GET"]),
         Route("/api/conversation", api_conversation, methods=["GET"]),
+        Route("/api/stt", api_stt, methods=["POST"]),
     ]
     if dist is not None:
         routes.append(Mount("/", StaticFiles(directory=str(dist), html=True), name="dashboard"))
     app = Starlette(routes=routes)
+    # The desktop orb (Tauri webview) and its dev server are separate
+    # origins; the dashboard itself is same-origin and unaffected.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://tauri.localhost",
+            "http://localhost:5183",
+            "http://127.0.0.1:5183",
+        ],
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["content-type"],
+    )
     app.state.db_path = db_path
     app.state.cfg = cfg
     app.state.conversation = Conversation()
