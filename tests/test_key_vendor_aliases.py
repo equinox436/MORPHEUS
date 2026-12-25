@@ -17,10 +17,11 @@ from morpheus.live import LIVE_VENDORS
 from morpheus.providers import VENDORS
 from morpheus.server.dispatch import MissingKey
 
-# STT vendors make_stt accepts (audio/stt.py). groq has no default key env:
-# its endpoint and key both come from config (base_urls, key_envs).
+# STT vendors make_stt accepts (audio/stt.py). groq's key and endpoint now
+# have chat-side defaults too (GROQ_API_KEY, api.groq.com); CONFIGURED_ONLY
+# marks vendors whose key comes only from config.
 STT_VENDORS = {"openai", "groq", "openai-compatible", "deepseek", "gemini", "whisper-local", "fake"}
-CONFIGURED_ONLY = {"groq"}
+CONFIGURED_ONLY: set[str] = set()
 
 
 @pytest.mark.parametrize("vendor", sorted(set(VENDORS) | set(DECIDERS) | set(LIVE_VENDORS) | STT_VENDORS))

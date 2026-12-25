@@ -6,6 +6,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -52,10 +53,31 @@ def test_another_process_holds_it_until_it_dies():
             with acting.acting():
                 pass
     finally:
-        holder.kill()  # no clean exit: the OS lets go of the lock
+        # A venv's python.exe can be a launcher: kill() ends the launcher
+        # while the script child — the one holding the lock — runs on until
+        # stdin EOF, then exits cleanly through acting()'s own release and
+        # proves nothing. End the whole tree with no clean exit, the way the
+        # OS does when a holder crashes.
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(holder.pid)],
+                capture_output=True,
+                check=False,
+            )
+        else:
+            holder.kill()  # no clean exit: the OS lets go of the lock
         holder.wait(10)
-    with acting.acting():
-        pass
+    # The lock goes when the holder's file handle closes, which the kernel
+    # can do just after the wait returns: wait for the release instead of
+    # racing it. A lock that never frees still fails — it never enters.
+    for _ in range(100):
+        try:
+            with acting.acting():
+                break
+        except AgentActing:
+            time.sleep(0.05)
+    else:
+        raise AssertionError("the acting lock was never let go")
 
 
 def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):

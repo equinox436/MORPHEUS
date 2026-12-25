@@ -9,7 +9,13 @@ import pytest
 from starlette.testclient import TestClient
 
 from morpheus.config import Config
-from morpheus.dashboard import Conversation, TaskRunner, _conversation_line, create_app
+from morpheus.dashboard import (
+    Conversation,
+    TaskRunner,
+    _conversation_line,
+    _is_backchannel,
+    create_app,
+)
 from morpheus.tasks import TaskStore
 
 
@@ -20,10 +26,14 @@ class _StubRunner:
     last_error = None
     pending_count = 0
 
+    def __init__(self) -> None:
+        self.cmds: list[str] = []
+
     def enqueue(self, task_id: int) -> None:  # noqa: ARG002 - signature parity
         pass
 
-    def enqueue_cmd(self, title: str) -> bool:  # noqa: ARG002 - signature parity
+    def enqueue_cmd(self, title: str) -> bool:
+        self.cmds.append(title)
         return True
 
 
@@ -106,6 +116,34 @@ def test_command_runs_without_tracking(client: TestClient):
     ]
 
 
+def test_backchannel_stays_in_chat(client: TestClient):
+    # "Mm." is an acknowledgment, not an instruction: it lands in chat but
+    # never reaches the planner (which used to click and type it on screen).
+    for filler in ("Mm.", "MM...!", "mhm", "thank you."):
+        r = client.post("/api/tasks", json={"text": filler, "track": False})
+        assert r.status_code == 201 and r.json()["ok"] is True
+    assert client.app.state.runner.cmds == []
+    assert client.get("/api/tasks").json()["pending"] == 0
+    # A real instruction still runs conversation-only.
+    r = client.post("/api/tasks", json={"text": "Go to YouTube", "track": False})
+    assert r.status_code == 201
+    assert client.app.state.runner.cmds == ["Go to YouTube"]
+    msgs = client.get("/api/conversation").json()["messages"]
+    assert [m["text"] for m in msgs] == ["Mm.", "MM...!", "mhm", "thank you.", "Go to YouTube"]
+
+
+def test_backchannel_classifier():
+    assert _is_backchannel("Mm.")
+    assert _is_backchannel("  MM...! ")
+    assert _is_backchannel("hmm")
+    # Content, confirmations, and answers always reach the run.
+    assert not _is_backchannel("yes")
+    assert not _is_backchannel("continue")
+    assert not _is_backchannel("ok")
+    assert not _is_backchannel("Go to YouTube")
+    assert not _is_backchannel("mm, let me think")
+
+
 def test_stt_endpoint(client: TestClient):
     client.app.state.cfg.stt = "fake:hello there"
     # 32000 bytes of s16le = 1 s at 16 kHz; FakeSTT grows words with length.
@@ -162,6 +200,7 @@ def test_config_payload_for_the_picker(client: TestClient):
     values = [c["value"] for c in data["choices"]]
     assert values[0] == "ollama:qwen3-vl:4b-instruct"
     assert values[1].startswith("gemini:")
+    assert values[2] == "groq:openai/gpt-oss-120b"
     assert all(c["label"] for c in data["choices"])
 
 
@@ -192,6 +231,25 @@ def test_provider_switch_needs_the_key(client: TestClient, tmp_path: Path, monke
     # Nothing was switched and nothing was written.
     assert client.get("/api/config").json()["provider"] == "ollama:qwen3-vl:4b-instruct"
     assert not (tmp_path / "config.toml").exists()
+
+
+def test_provider_switch_groq_needs_its_key(client: TestClient, tmp_path: Path, monkeypatch):
+    for name in ("GROQ_API_KEY", "MORPHEUS_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    r = client.post("/api/config", json={"provider": "groq:openai/gpt-oss-120b"})
+    assert r.status_code == 400
+    assert "GROQ_API_KEY" in r.json()["error"]
+    assert client.get("/api/config").json()["provider"] == "ollama:qwen3-vl:4b-instruct"
+    assert not (tmp_path / "config.toml").exists()
+
+
+def test_provider_switch_groq_persists(client: TestClient, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "unit-test-key")
+    monkeypatch.delenv("MORPHEUS_PROVIDER", raising=False)
+    r = client.post("/api/config", json={"provider": "groq:openai/gpt-oss-120b"})
+    assert r.status_code == 200, r.text
+    assert r.json()["config"]["provider"] == "groq:openai/gpt-oss-120b"
+    assert client.get("/api/config").json()["provider"] == "groq:openai/gpt-oss-120b"
 
 
 def test_provider_switch_local_needs_no_key(client: TestClient, monkeypatch):

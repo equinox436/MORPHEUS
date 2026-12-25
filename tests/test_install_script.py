@@ -20,6 +20,10 @@ CANDIDATES = [ROOT / "scripts" / "public" / "site" / "install.sh", ROOT / "docs"
 SCRIPT = next((p for p in CANDIDATES if p.exists()), None)
 if SCRIPT is None:
     pytest.skip("install.sh not present", allow_module_level=True)
+if shutil.which("sh") is None:
+    # The script is POSIX; without a shell on PATH (common on Windows boxes
+    # without Git's usr/bin) these cases cannot run at all.
+    pytest.skip("POSIX sh not present", allow_module_level=True)
 
 IS_MAC = sys.platform == "darwin" and shutil.which("hdiutil") is not None
 DMG = "Morpheus-macOS.dmg"

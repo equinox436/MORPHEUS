@@ -76,6 +76,7 @@ export default function BottomBar({
   const graceAtRef = useRef(0); // 0 = not reviewing yet
   const editedRef = useRef(false); // the user took the box over
   const graceTimerRef = useRef(0); // review-window countdown → auto-send
+  const lastMergedRef = useRef(""); // last transcript actually heard
 
   // Chrome closes an utterance after its own short pause; a pause this long
   // on top of that lands at ~2.5–3 s of silence, so a thinking gap mid-
@@ -206,6 +207,7 @@ export default function BottomBar({
     editedRef.current = false;
     setConfirming(false);
     lastHeardRef.current = Date.now();
+    lastMergedRef.current = "";
 
     const closeGrace = (said) => {
       // The review window is over: fire it unless the user typed over it.
@@ -272,15 +274,19 @@ export default function BottomBar({
     };
 
     rec.onresult = (ev) => {
-      lastHeardRef.current = Date.now();
       const merged = heard.feed(ev.results, ev.resultIndex);
-      if (merged) {
-        updateText(merged);
-        if (graceAtRef.current > 0 && !sessionDeadRef.current) {
-          // Still talking while reviewing: the window follows the words.
-          graceAtRef.current = Date.now() + GRACE_MS;
-          armGrace();
-        }
+      // Chrome re-fires the result list unchanged — internal restarts and
+      // the empty final after silence carry no new words. Only speech may
+      // move the review deadline: duplicate deliveries kept re-arming the
+      // countdown, so the window never closed and the box sat unsent.
+      if (!merged || merged === lastMergedRef.current) return;
+      lastMergedRef.current = merged;
+      lastHeardRef.current = Date.now();
+      updateText(merged);
+      if (graceAtRef.current > 0 && !sessionDeadRef.current) {
+        // Still talking while reviewing: the window follows the words.
+        graceAtRef.current = Date.now() + GRACE_MS;
+        armGrace();
       }
     };
     rec.onend = () => {

@@ -166,6 +166,50 @@ def _conversation_line(line: str) -> tuple[str, str] | None:
     return None
 
 
+_BACKCHANNEL = {
+    "mm",
+    "mmm",
+    "mhm",
+    "mmhmm",
+    "mm hmm",
+    "hm",
+    "hmm",
+    "hmmm",
+    "uh",
+    "um",
+    "er",
+    "erm",
+    "ah",
+    "eh",
+    "huh",
+    "thanks",
+    "thank you",
+    "ty",
+    "np",
+    "no problem",
+    "lol",
+    "lmao",
+    "haha",
+    "hehe",
+    "wow",
+    "oof",
+    "yikes",
+    "bruh",
+}
+
+
+def _is_backchannel(text: str) -> bool:
+    """True for pure filler: an acknowledgment that is never an instruction.
+
+    The mic hears everything, and a stray "Mm." used to reach the planner,
+    which dutifully clicked and typed it into whatever was on screen.
+    Confirmations and answers ("yes", "continue", "ok") deliberately stay
+    out of the set — they are content for the run that asked.
+    """
+    s = re.sub(r"\s+", " ", re.sub(r"[.!?…]+$", "", text.lower().strip())).strip()
+    return s in _BACKCHANNEL
+
+
 class TaskRunner:
     """Executes dashboard-queued tasks one at a time, in a daemon thread."""
 
@@ -370,6 +414,11 @@ async def api_add(request: Request) -> JSONResponse:
     # turn runs and shows up in chat, but only Task Planning books a
     # Reminders row.
     if not bool(body.get("track", True)):
+        if _is_backchannel(text):
+            # An acknowledgment is not an instruction: keep it in chat and
+            # never hand it to the planner (it used to type "Mm." on screen).
+            request.app.state.conversation.add("You", text)
+            return JSONResponse({"ok": True, "backchannel": True}, status_code=201)
         if not runner.enqueue_cmd(text):
             return JSONResponse({"ok": True, "duplicate": True})
         request.app.state.conversation.add("You", text)
@@ -538,6 +587,10 @@ def _provider_choices(cfg) -> list[dict[str, str]]:
     choices = [
         {"value": f"ollama:{LOCAL_DEFAULT}", "label": "Ollama · local · free"},
         {"value": f"gemini:{default_model('gemini')}", "label": "Gemini · free tier"},
+        # Groq's flagship open-weight model: the benchmark has no pick for
+        # Groq (STATIC_DEFAULTS is the app's Settings order), so the choice
+        # names the model itself.
+        {"value": "groq:openai/gpt-oss-120b", "label": "Groq · free tier"},
     ]
     current = str(cfg.provider)
     if current not in {c["value"] for c in choices}:

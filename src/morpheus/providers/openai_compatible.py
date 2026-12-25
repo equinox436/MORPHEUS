@@ -76,7 +76,10 @@ class OpenAICompatibleProvider:
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        p = build_payload(self.model, messages, images, max_tokens)
+        # A model that takes no images never gets them: a screenshot in the
+        # payload would be an API error, and the planner reads the screen's
+        # text instead (Groq's production chat models are all text-only).
+        p = build_payload(self.model, messages, images if self.supports_images else (), max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
@@ -135,7 +138,7 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
-    return OpenAICompatibleProvider(
+    provider = OpenAICompatibleProvider(
         model,
         config.api_key(key_vendor),
         base_url,
@@ -143,3 +146,8 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
         think_off=think_off,
         reasoning_effort=config.reasoning_effort,
     )
+    if vendor == "groq":
+        # No production Groq chat model takes images (payload() then drops
+        # them); the planner works from the screen's text.
+        provider.supports_images = False
+    return provider
