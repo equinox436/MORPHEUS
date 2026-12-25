@@ -166,6 +166,29 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     assert seen == []
 
 
+def test_groq_is_text_only_and_reads_its_key(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"role": "assistant", "content": None, "reasoning_content": "hidden"}}]},
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+            ]
+        )
+    )
+    p = get_provider("groq:openai/gpt-oss-120b", cfg_with(monkeypatch, GROQ_API_KEY="g"))
+    assert p.name == "groq:openai/gpt-oss-120b"
+    # No production Groq chat model takes images: the frame never reaches
+    # the payload, and the planner works from the screen's text.
+    assert p.supports_images is False
+    assert "".join(collect(p)) == "click 1 2\n"  # reasoning never reaches the command parser
+    assert str(seen[0].url) == "https://api.groq.com/openai/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer g"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "openai/gpt-oss-120b" and body["stream"] is True
+    assert body["messages"][-1]["content"] == "do it"
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(
         lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"})
