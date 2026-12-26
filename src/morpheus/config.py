@@ -267,8 +267,8 @@ class Config:
     stt_early: str = "auto"
 
     # live mode (README: Live mode)
-    live_provider: str = "gemini-live:gemini-live-1"
-    grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
+    live_provider: str = ""  # duplex streaming voice; "" = the turn-based voice loop
+    grounder: str = ""  # screen crops for the grounder; "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
@@ -501,9 +501,9 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 # Vendors that route to another company's model: the company is the model's
 # prefix ("openrouter:google/..." goes to Google, "openrouter:anthropic/..."
 # to Anthropic), so the vendor alone does not say who gets the screen.
-ROUTING_VENDORS = frozenset({"openrouter", "vercel"})
-# Specs that wrap another spec: "structured:<provider spec>", "jev:openrouter:<model>".
-WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev"}
+ROUTING_VENDORS = frozenset({"openrouter"})
+# Specs that wrap another spec: "structured:<provider spec>".
+WRAPPING_VENDORS = {"structured": "structured"}
 
 
 def _service(spec: str) -> tuple[str, ...]:

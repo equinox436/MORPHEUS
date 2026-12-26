@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from morpheus.act.ax import AXElement
 from morpheus.act.executor import Executor
-from morpheus.act.quartz import DryRunBackend
+from morpheus.act.backend import DryRunBackend
 from morpheus.brain import Brain, BrainConfig, timing_table
 from morpheus.capture.ring import FrameRing
 from morpheus.clock import SessionClock

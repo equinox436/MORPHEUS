@@ -172,7 +172,6 @@ fn client_payloads_round_trip_with_every_field() {
     check::<ConfirmReply>(&s, "ConfirmReply");
     check::<ClientState>(&s, "ClientState");
     check::<FrameMeta>(&s, "FrameMeta");
-    check::<LiveStart>(&s, "LiveStart");
     check::<AxElement>(&s, "AXElement");
     check::<AxElements>(&s, "AXElements");
     check::<AxResult>(&s, "AXResult");
@@ -190,9 +189,6 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<SafetyEvent>(&s, "SafetyEvent");
     check::<ClockReport>(&s, "ClockReport");
     check::<InkDraw>(&s, "InkDraw");
-    check::<LiveState>(&s, "LiveState");
-    check::<LiveTranscript>(&s, "LiveTranscript");
-    check::<LiveActivity>(&s, "LiveActivity");
 }
 
 #[test]
@@ -204,7 +200,6 @@ fn unknown_fields_and_wrong_directions_are_refused() {
     assert!(bad.is_err());
     assert!(ClientEvent::decode("say", json!({"text": "hi"})).is_err());
     assert!(ClientEvent::decode("no.such.event", json!({})).is_err());
-    assert!(ClientEvent::decode("live.stop", json!({"x": 1})).is_err());
     let task = ClientEvent::decode("task.finish", json!({"task_id": "7"})).unwrap();
     assert_eq!(
         task,

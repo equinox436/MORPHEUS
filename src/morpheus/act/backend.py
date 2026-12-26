@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
-import sys
+from .events import OSEvent
 
-from .quartz import DryRunBackend
+
+class DryRunBackend:
+    """Records events instead of posting them. Injects nothing."""
+
+    name = "dry-run"
+
+    def __init__(self) -> None:
+        self.posted: list[OSEvent] = []
+
+    def post(self, e: OSEvent) -> None:
+        self.posted.append(e)
 
 
 def live_backend():
-    if sys.platform == "win32":
-        from .windows import WindowsBackend
+    from .windows import WindowsBackend
 
-        return WindowsBackend()
-    from .quartz import QuartzBackend
-
-    return QuartzBackend()
+    return WindowsBackend()
 
 
 def make_input_backend(live: bool):

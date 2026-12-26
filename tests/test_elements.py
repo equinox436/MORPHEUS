@@ -440,7 +440,7 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
 
 def test_local_executor_refuses_element_commands():
     from morpheus.act.executor import Executor
-    from morpheus.act.quartz import DryRunBackend
+    from morpheus.act.backend import DryRunBackend
     from morpheus.clock import SessionClock
 
     async def run():

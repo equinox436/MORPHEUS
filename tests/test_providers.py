@@ -375,7 +375,7 @@ def test_base_urls_refuse_credentials_and_remote_cleartext(monkeypatch):
     assert cfg.base_url("x") == "http://192.168.1.10:11434/v1"
 
 
-@pytest.fixture(params=["gemini", "gemini-computer-use"])
+@pytest.fixture(params=["gemini"])
 def gemini_provider(request, monkeypatch):
     return get_provider(f"{request.param}:gemini-4-neon", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
 

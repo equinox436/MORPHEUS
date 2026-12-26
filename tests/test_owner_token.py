@@ -1,12 +1,10 @@
-"""Drive consent, confirmations and the Live provider are the brain's own
+"""Drive consent and confirmations are the brain's own
 settings (public #958). Only the app that started the brain, which presents
 the owner token it handed the brain, may loosen them; any other client (morpheus
 connect, the Rust clients, a remote client) can only make them stricter."""
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 import pytest
 from websockets.exceptions import ConnectionClosed
@@ -15,7 +13,7 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
 
 from morpheus.config import Config
 from morpheus.server import OWNER_APP_ROLE, OWNER_BRAIN_ROLE, OWNER_TOKEN_ENV, Hub, owner_proof, take_owner_token
-from morpheus.server.session import LiveStartError, Session
+from morpheus.server.session import Session
 
 STRANGERS = [
     {},  # no proof: another local process or user
@@ -71,34 +69,6 @@ def test_the_brain_proves_the_owner_token_only_to_the_app():
         # never treats it as the brain it started.
         plain = await _create(Hub(Config(provider="fake", decider="fake")), **owner_fields())
         assert plain["type"] == "session.created" and "owner_proof" not in plain["data"]
-
-    asyncio.run(run())
-
-
-def test_mcp_control_still_reaches_the_apps_session(monkeypatch):
-    """MCP reaches the app's brain over the owner-only control channel, not a
-    WebSocket session, so closing every other session leaves it working."""
-    from morpheus import mcp, server
-
-    async def run():
-        hub = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
-        with socket_dir() as tmp:
-            path = Path(tmp) / "control"
-            if sys.platform == "win32":
-                control = await server._start_windows_control(hub, path)
-            else:
-                control = await asyncio.start_unix_server(hub.control, str(path))
-            monkeypatch.setattr(mcp, "socket_path", lambda _port: path)
-            async with control, ws_connection(hub.websocket, tmp + "/ws") as app:
-                await app.send(json.dumps({"type": "session.create", "data": {"modes": ["dry-run"], **owner_fields()}}))
-                async with asyncio.timeout(3):
-                    assert json.loads(await app.recv())["type"] == "session.created"
-                assert (await _create(hub)).code == 1008  # a stranger is refused; the app stays the only session
-                bridge = mcp.Bridge()
-                assert await bridge.call("tasks") == []
-                assert bridge.local is None  # the app's session answered, not a local fallback
-                assert await bridge.call("set_mode", mode="dry-run") == {"mode": "dry-run"}
-                assert len(hub.sessions) == 1
 
     asyncio.run(run())
 
@@ -186,16 +156,6 @@ def test_the_brains_own_confirmations_off_applies_to_every_client():
             assert s.confirmations is False
         finally:
             await s.close()
-
-    asyncio.run(run())
-
-
-def test_another_client_cannot_pick_a_cloud_live_provider():
-    async def run():
-        async with client("dry-run", owner_token=None) as (_, s):
-            with pytest.raises(LiveStartError, match="not allowed"):
-                await s.live_start("openai-realtime:gpt-realtime")
-            assert s.live is None
 
     asyncio.run(run())
 

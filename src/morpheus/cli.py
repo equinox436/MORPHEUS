@@ -1,4 +1,4 @@
-"""morpheus run | doctor | replay | bench | serve | mcp | update"""
+"""morpheus run | doctor | replay | serve | update"""
 
 from __future__ import annotations
 
@@ -637,32 +637,6 @@ def doctor_notes(cfg: Config) -> list[str]:
     return notes
 
 
-def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
-    """(status line, fix or None) for the pointer lane. Sends no frames."""
-    if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
-        return "off (optional: MORPHEUS_POINTER=dexter and MORPHEUS_DEXTER_URL=ws://host:port/ws)", None
-    from .point import PointerError, pointer_url
-    from .point.dexter import cleartext_remote
-    from .point.dexter import probe as dexter_probe
-
-    try:
-        url = pointer_url(cfg.pointer, cfg)
-    except PointerError as exc:
-        return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
-    try:
-        status = asyncio.run((probe or dexter_probe)(url, cfg.api_key("dexter")))
-    except PointerError as exc:
-        return f"NOT REACHABLE: {exc}", (
-            f"The pointer lane is on but no dexter-server answers at {url}. Start one ("
-            "dexter-server serve --host 127.0.0.1 --port 8770 --device <device>), fix MORPHEUS_DEXTER_URL, "
-            "or unset MORPHEUS_POINTER."
-        )
-    line = f"{url} ok, {status}"
-    if cleartext_remote(url):
-        line += " (WARNING: ws:// to another host sends app frames unencrypted; use wss:// or an SSH tunnel)"
-    return line + ". Frames flow only from a client with a target app.", None
-
-
 LOCAL_STT_START = (
     "whisper-server --host 127.0.0.1 --port 8178 --inference-path /v1/audio/transcriptions -l auto -m <model.bin>"
 )
@@ -715,45 +689,6 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         f"Voice is set to stay on this machine, but no local Whisper server answers at {base}. "
         f"Start one (README: Voice that stays on your machine): {LOCAL_STT_START}"
     )
-
-
-def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
-    """(status line, fix or None) for "Use my ChatGPT plan". Runs only
-    `codex login status` and reports its category: never a token, never the
-    CLI's own output, and Codex's credential files are never opened."""
-    from .providers import chatgpt
-
-    codex = (find or chatgpt.find_codex)(cfg)
-    selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
-    if not codex:
-        if chatgpt.ownership_issue():
-            line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
-            fix = "Morpheus cannot verify Codex CLI file ownership. Choose another provider."
-            return line, fix if selected else None
-        return (
-            "Codex CLI not found (optional: lets Morpheus use your ChatGPT plan, provider chatgpt:)",
-            chatgpt.INSTALL_HINT if selected else None,
-        )
-    state = (status or chatgpt.login_status)(codex)
-    words = {
-        "chatgpt": "signed in with ChatGPT",
-        "api-key": "signed in with an API key (not a ChatGPT plan)",
-        "signed-out": "not signed in",
-        "unknown": "sign-in state unknown",
-    }[state]
-    line = f"Codex CLI at {codex}, {words}" + ("; selected" if selected else "; use it with --provider chatgpt:")
-    fix = None
-    if selected and state in ("signed-out", "unknown"):
-        fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {chatgpt.SIGN_IN_HINT}"
-    return line, fix
-
-
-def agent_accounts_check(detect=None) -> list[str]:
-    """`codex login status`, `claude auth status` and `agy login --status`, at
-    once, each with a deadline; categories only, no credential file opened."""
-    from . import accounts
-
-    return accounts.summary((detect or accounts.detect)())
 
 
 def _port_open(host: str, port: int) -> bool:
@@ -841,19 +776,10 @@ def cmd_doctor(args) -> int:
             print(f"  {spec:<40} {message}")
             if not ok:
                 failed_pings.append(spec)
-    point_line, point_fix = pointer_check(cfg)
-    print_report(f"Pointer lane: {point_line}", rest="  ")
     voice_line, voice_fix = voice_check(cfg)
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
-    plan_line, plan_fix = chatgpt_plan_check(cfg)
-    print_report(f"ChatGPT plan: {plan_line}", rest="  ")
-    print_report("Agent CLIs signed in on this computer (their own status command only):")
-    for line in agent_accounts_check():
-        print_report(line, first="  ", rest="    ")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
-    if "signed in with ChatGPT" in plan_line:
-        up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `morpheus run` in this terminal, never Morpheus.app.
@@ -861,12 +787,8 @@ def cmd_doctor(args) -> int:
             print(f"\nNote (only for morpheus run in this terminal, Morpheus.app does not need it): {fix}")
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
-    if point_fix:
-        fixes.append(point_fix)
     if voice_fix:
         fixes.append(voice_fix)
-    if plan_fix:
-        fixes.append(plan_fix)
     for note in doctor_notes(cfg):
         print()
         print_report(f"Note: {note}", rest="  ")
@@ -1460,81 +1382,6 @@ def cmd_replay(args) -> int:
     return 1 if incomplete else 0
 
 
-# ----------------------------------------------------------------------- bench
-def cmd_bench(args) -> int:
-    if args.target == "live" and sys.platform == "win32":
-        print("bench live requires the macOS app", file=sys.stderr)
-        return 2
-    if args.target == "live":
-        from .bench_live import bench_live
-
-        cfg = _config_from_args(args)
-        try:
-            return asyncio.run(bench_live(args, cfg))
-        except KeyboardInterrupt:
-            return 130
-    from .capture.backends import make_backend
-    from .capture.displays import pick_display
-    from .capture.gate import encode_jpeg
-
-    cfg = _config_from_args(args)
-    try:
-        display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
-    except Exception as exc:
-        print(f"capture unavailable: {exc}", file=sys.stderr)
-        return 2
-    grabs, encs, sizes = [], [], []
-    for _ in range(args.n):
-        t0 = time.perf_counter()
-        img = backend.grab(display, cfg.max_edge)
-        t1 = time.perf_counter()
-        jpeg = encode_jpeg(img, cfg.jpeg_quality)
-        t2 = time.perf_counter()
-        grabs.append((t1 - t0) * 1000)
-        encs.append((t2 - t1) * 1000)
-        sizes.append(len(jpeg))
-    med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
-    print(
-        f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
-        f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB"
-    )
-    if args.provider:
-        for _ in range(args.provider_n):
-            _, message = asyncio.run(_ping(args.provider, cfg))
-            print(f"{args.provider}: {message}")
-    return 0
-
-
-# ---------------------------------------------------------------------- models
-def cmd_models(args) -> int:
-    """Public model list of OpenRouter or Vercel AI Gateway, no key sent."""
-    from . import catalog
-
-    cfg = _config_from_args(args)
-    try:
-        cat = catalog.load(args.catalog_vendor, cfg, refresh=args.refresh)
-    except (catalog.CatalogError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    models = cat.filtered(vision=args.vision, tools=args.tools)
-    if args.json:
-        print(json.dumps(catalog.to_json(cat, models), indent=1))
-        return 0
-    wants = " and ".join(w for w, on in (("take images", args.vision), ("call tools", args.tools)) if on)
-    print(
-        f"{cat.vendor} models{' that ' + wants if wants else ''}: {len(models)} of {len(cat.models)} "
-        f"(catalog from {cat.date}, {cat.source})"
-    )
-    for m in models:
-        mark = "  tested with Morpheus" if m.tested else ""
-        caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
-        print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
-    if not args.vision or not args.tools:
-        print(f"Morpheus needs both: morpheus models --provider {cat.vendor} --vision --tools")
-    return 0
-
-
 # ------------------------------------------------------------------------ main
 STT_LANGUAGE_HELP = (
     "spoken language as an ISO 639-1 code (es, fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) "
@@ -1618,47 +1465,10 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
 
-    m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
-    m.add_argument("--config", help="TOML config path")
-    m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel"])
-    m.add_argument("--vision", action="store_true", help="only models that take images")
-    m.add_argument("--tools", action="store_true", help="only models that call tools")
-    m.add_argument("--json", action="store_true", help="machine-readable output (for the app's model picker)")
-    m.add_argument("--refresh", action="store_true", help="fetch now instead of using the cache (24 h)")
-    m.set_defaults(func=cmd_models)
-
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
-    common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
-    b.add_argument("-n", type=int, default=10)
-    b.add_argument("--provider", help="also ping this provider")
-    b.add_argument("--provider-n", type=int, default=3)
-    lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
-    lb.add_argument("--runs", type=int, default=10)
-    lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
-    lb.add_argument(
-        "--clients",
-        default="headless",
-        help="comma list: headless, overlay (the client with the companion overlay the app shows)",
-    )
-    lb.add_argument("--live-provider", default="gemini-live:gemini-live-1")
-    lb.add_argument(
-        "--planner", default="gemini-computer-use:gemini-3.5-flash-lite", help="provider for the planner loop"
-    )
-    lb.add_argument("--decider", help="decider for the safety gate and check (default from config)")
-    lb.add_argument("--stt", help="speech-to-text for the planner path")
-    lb.add_argument("--morpheus", help="path to the native client (default app/build/morpheus-client)")
-    lb.add_argument("--fixture", help="path to FixtureApp.app (default app/build/FixtureApp.app)")
-    lb.add_argument("--wav", help="request WAV (16-bit mono); default: generated with `say`")
-    lb.add_argument("--timeout", type=float, default=40.0, help="seconds per run")
-    lb.add_argument("--pause", type=float, default=2.0, help="seconds between runs")
-    lb.add_argument("--out-dir", help="logs and results.json (default: a temp dir)")
-    lb.add_argument("--json", help="also copy results.json here")
-    b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
@@ -1688,9 +1498,6 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
-    mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
-    mcp.add_argument("--http", metavar="127.0.0.1:8766")
-    mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # morpheus update check|download (design: src/morpheus/update.py)
@@ -1947,18 +1754,6 @@ def cmd_serve(args):
         if why := local_speech.problem(cfg.stt):
             print(f"note: push to talk will not work yet. {why}", flush=True)
         local_speech.preload(cfg.stt)
-    if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
-        from .point import PointerError, pointer_url
-
-        try:
-            print(
-                f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
-                "(used only by clients with a target app)",
-                flush=True,
-            )
-        except PointerError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
     # A port outside 0-65535 reaches bind() as an OverflowError traceback, and
     # a host that cannot be resolved reaches it as socket.gaierror: both are
     # values the user typed, so say which one is wrong instead of crashing.
@@ -2042,12 +1837,6 @@ def cmd_speech_model(args):
         return 1
     print("ready", flush=True)
     return 0
-
-
-def cmd_mcp(args):
-    from .mcp import run
-
-    run(args.http)
 
 
 def main(argv: list[str] | None = None) -> int:

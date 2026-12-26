@@ -7,13 +7,11 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
-from mcp.shared.memory import create_connected_server_and_client_session
 
 from brain_host import as_brain_host
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from morpheus.config import Config
-from morpheus.mcp import build
 from morpheus.decide.fake import FakeDecider
 from morpheus.providers.fake import FakeProvider
 from morpheus.server import Hub
@@ -319,59 +317,6 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
         asyncio.run(run())
 
 
-def test_http_auth(monkeypatch):
-    import httpx
-    import secrets
-
-    monkeypatch.delenv("MORPHEUS_MCP_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="MORPHEUS_MCP_TOKEN"):
-        build(http=True).streamable_http_app()
-    token = secrets.token_hex(32)
-    monkeypatch.setenv("MORPHEUS_MCP_TOKEN", token)
-
-    async def run():
-        app = build(http=True).streamable_http_app()
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8766") as c,
-        ):
-            auth = ("Authorization", "Bearer " + token)
-            for headers in ([], [("Authorization", "Bearer wrong")], [auth, auth]):
-                assert (await c.post("/mcp", headers=headers)).status_code == 401
-            response = await c.post(
-                "/mcp",
-                headers=[auth, ("Accept", "application/json, text/event-stream")],
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            )
-            assert response.status_code == 200 and "morpheus_observe" in response.text
-
-    asyncio.run(run())
-
-
-def test_sdk_tools():
-    async def run():
-        async with (
-            client() as (ws, s),
-            create_connected_server_and_client_session(build(s)) as c,
-        ):
-            tools = (await c.list_tools()).tools
-            assert len(tools) == 9 and all(t.description and t.inputSchema for t in tools)
-            assert (await c.call_tool("morpheus_observe", {})).content[1].mimeType == "image/jpeg"
-            assert (await c.call_tool("morpheus_set_mode", {"mode": "drive"})).isError
-            q = dict(name="ok", kind="predicate", instructions="Ready?")
-            assert "probability" in (await c.call_tool("morpheus_decide", {"questions": [q]})).content[0].text
-            assert "denied" in (await c.call_tool("morpheus_act", {"lines": ['type "sudo test"']})).content[0].text
-            assert (await c.call_tool("morpheus_act", {"lines": ["click 500 500"]})).isError
-            result = await c.call_tool("morpheus_run_task", {"text": "hello"})
-            key = json.loads(result.content[0].text)["task_id"]
-            await until(ws, "computer.commands")
-            assert not (await c.call_tool("morpheus_stop", {})).isError
-            assert "stopped" in (await c.call_tool("morpheus_task_status", {"id": key})).content[0].text
-            assert "hello" in (await c.call_tool("morpheus_tasks", {})).content[0].text
-
-    asyncio.run(run())
-
-
 def test_local_observe_uses_capture_settings(monkeypatch):
     from base64 import b64decode
 
@@ -405,47 +350,13 @@ def test_local_observe_uses_capture_settings(monkeypatch):
             heartbeat_s=5.0,
         )
         session = Session(cfg)
-        async with create_connected_server_and_client_session(build(session)) as client:
-            result = await client.call_tool("morpheus_observe", {})
-        assert not result.isError
-        with Image.open(BytesIO(b64decode(result.content[1].data))) as image:
+        result = await session.call("observe")
+        with Image.open(BytesIO(b64decode(result["jpeg"]))) as image:
             assert image.size == (64, 48)
         assert session.capture.fps == cfg.fps
         assert session.capture.jpeg_quality == cfg.jpeg_quality
         assert session.capture.gate.threshold == cfg.change_threshold
         assert session.capture.gate.heartbeat_s == cfg.heartbeat_s
-
-    asyncio.run(run())
-
-
-def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
-    from morpheus.mcp import Bridge
-    from morpheus.capture.capturer import Capturer
-    from morpheus.types import DisplayGeometry, Frame
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("morpheus.mcp.socket_path", lambda _: "unused")
-    monkeypatch.setattr("morpheus.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
-    display = DisplayGeometry(1, 0, 0, 128, 96, 1)
-    monkeypatch.setattr("morpheus.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("morpheus.capture.backends.make_backend", lambda *_: None)
-
-    def fake_start(self):
-        self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))
-        return self
-
-    monkeypatch.setattr(Capturer, "start", fake_start)
-
-    async def run():
-        bridge = Bridge()
-        try:
-            assert (await bridge.call("observe"))["mode"] == "dry-run"
-            assert "simulated" in (await bridge.call("act", lines=["click 2 3"]))[0]
-            for mode in ("background", "drive"):
-                with pytest.raises(ValueError):
-                    await bridge.call("set_mode", mode=mode)
-        finally:
-            await bridge.close()
 
     asyncio.run(run())
 

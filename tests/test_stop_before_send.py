@@ -23,7 +23,7 @@ import time
 import pytest
 
 from morpheus.act.executor import Executor, ExecResult
-from morpheus.act.quartz import DryRunBackend
+from morpheus.act.backend import DryRunBackend
 from morpheus.brain import Brain, BrainConfig
 from morpheus.brain.loop import ANSWER_GRACE_S, RETURN_KEYCODES, ActionTiming
 from morpheus.capture.ring import FrameRing

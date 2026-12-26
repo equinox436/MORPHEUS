@@ -13,7 +13,6 @@ from test_firstrun import ALL_OK, _clear_keys, _session
 from morpheus.cli import _key_vendor, _vendor_has_key, doctor_fixes, serve_notes
 from morpheus.config import DEFAULT_KEY_ENVS, Config
 from morpheus.decide import DECIDERS
-from morpheus.live import LIVE_VENDORS
 from morpheus.providers import VENDORS
 from morpheus.server.dispatch import MissingKey
 
@@ -24,7 +23,7 @@ STT_VENDORS = {"openai", "groq", "openai-compatible", "deepseek", "gemini", "whi
 CONFIGURED_ONLY: set[str] = set()
 
 
-@pytest.mark.parametrize("vendor", sorted(set(VENDORS) | set(DECIDERS) | set(LIVE_VENDORS) | STT_VENDORS))
+@pytest.mark.parametrize("vendor", sorted(set(VENDORS) | set(DECIDERS) | STT_VENDORS))
 def test_every_spec_name_reads_a_known_key(vendor):
     # structured:<provider spec> reads the key of the provider it wraps.
     model = "openai-responses:gpt-5.4-mini" if vendor == "structured" else "some-model"

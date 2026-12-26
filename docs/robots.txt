@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://equinox436.github.io/MORPHEUS/sitemap.xml

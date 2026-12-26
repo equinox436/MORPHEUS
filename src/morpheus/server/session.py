@@ -9,7 +9,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from contextlib import AsyncExitStack, contextmanager, suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
 
@@ -55,10 +55,6 @@ WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
-
-
-class LiveStartError(ValueError):
-    """Live mode did not start, and the client already got a live.state saying why."""
 
 
 MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
@@ -285,12 +281,6 @@ class Session:
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
-        # A Live `act` or `draw` batch holds the turn (live_turn). idle()
-        # watches this as well as `job`: Live does not use `job`, and a second
-        # turn would share one cmd_id. acting_owner is the Live tool task that
-        # holds it, so its own live_act calls go through.
-        self.acting = False
-        self.acting_owner = None
         self.current = None
         self.stopping = False
         self.stopped = set()
@@ -319,10 +309,6 @@ class Session:
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
-        self.live = None
-        # Live start attempts so far: a late stop of an older Live reports its
-        # end only when no newer attempt came since (live_stop, public #1374).
-        self.live_starts = 0
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -529,11 +515,6 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
-        if kind == 2 and self.live is not None:
-            if len(payload) % 2:
-                raise ValueError("invalid PCM16")
-            self.live.feed_audio(payload)
-            return
         if kind == 2:
             if len(payload) % 2:
                 self.drop_audio()
@@ -847,8 +828,6 @@ class Session:
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop()
-                if d.get("scope") == "escape":
-                    await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
@@ -864,13 +843,6 @@ class Session:
                 await self.insert_answer(d.get("text"))
             case "draw.event":
                 self.draw_event(d)
-            case "live.start":
-                # The client already has a live.state with the reason; keep the
-                # session open so it can retry. Direct callers (bench) still get it.
-                with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
-            case "live.stop":
-                await self.live_stop()
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -974,16 +946,6 @@ class Session:
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
 
-    def pointer(self):
-        """The pointer lane, only for a remote client capturing one target app
-        (Private mode). Screen capture and local sessions never get one.
-        """
-        if not self.cfg.pointer or not self.private_capture:
-            return None
-        from ..point import get_pointer
-
-        return get_pointer(self.cfg.pointer, self.cfg)
-
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
@@ -1007,7 +969,7 @@ class Session:
             tasks=self.tasks,
             gate=WireGate(self, decision),
             printer=lambda _: None,
-            pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
+            pointer=None,
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
@@ -1080,8 +1042,8 @@ class Session:
         del self._history[:-TASK_HISTORY]
 
     def turn_busy(self):
-        """True while a planner task or a Live `act` owns the single turn."""
-        return self.stopping or self.acting or (self.job is not None and not self.job.done())
+        """True while a planner task owns the single turn."""
+        return self.stopping or (self.job is not None and not self.job.done())
 
     def idle(self):
         if self.turn_busy():
@@ -1437,7 +1399,7 @@ class Session:
         except OSError:
             log("Could not record instant command timings")
 
-    # ------------------------------------------------------------- live mode
+    # ------------------------------------------------- consent and guards
     def drive_consent(self, asked) -> bool:
         """A client's drive_consent is a request (public #958): the app that
         started the brain sets it, any other client gets Drive only when the
@@ -1445,106 +1407,6 @@ class Session:
         if asked is not True:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
-
-    async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
-
-        if self.live is not None or self.guard_tripped():
-            return
-        self.live_starts += 1  # before any await or refusal: this attempt reports for itself
-        cfg = self.cfg
-        if provider is not None and not isinstance(provider, str):
-            raise ValueError("invalid live provider")
-        spec = provider or cfg.live_provider
-        # The app that started the brain sends the user's Live choice; any
-        # other client picks only what the brain's config allows (#957/#958).
-        if provider and not self.owner:
-            try:
-                spec = egress.check("live provider", provider, cfg)
-            except ValueError as exc:
-                log(f"refused live.start: {exc}")
-                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
-                raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
-            # Live streams the microphone to its model; "voice stays on this
-            # machine" (stt = whisper-local) rules that out, so refuse in code.
-            # A speech model the brain runs itself does too, with that switch
-            # off: name the model then (#1237).
-            why = f"{cfg.stt} is in use on this machine" if is_local(cfg.stt) else "Voice stays on this machine is on"
-            await self.emit(
-                "live.state",
-                on=False,
-                provider=spec,
-                error=f"{why}: Live mode would stream your voice to its model",
-            )
-            raise ValueError("live mode is off while voice stays on this machine")
-        # The chosen model first, then the same company's fallbacks (a model
-        # out of quota or not served yet). A client other than the app gets a
-        # fallback only when the brain's config allows it too.
-        candidates = [spec]
-        for alt in fallbacks(spec):
-            if not self.owner:
-                try:
-                    egress.check("live provider", alt, cfg)
-                except ValueError:
-                    continue
-            candidates.append(alt)
-        first_reason = ""
-        for n, candidate in enumerate(candidates):
-            backend = None
-            try:
-                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
-                grounder = None
-                if cfg.grounder:
-                    try:
-                        grounder = ProviderGrounder(cfg.grounder, cfg)
-                    except Exception:
-                        grounder = None
-                ax = self.ax_query if "ax.query" in self.capabilities else None
-                decider = get_decider(cfg.decider, cfg)
-                elements = self.elements if self.target_app and not self.local else None
-                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-                await agent.start()
-                break
-            except Exception as exc:
-                # Say why (no key, a dead proxy) instead of a bare "cannot start".
-                # redact() scrubs URL credentials and the proxy passwords in use.
-                reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
-                first_reason = first_reason or reason
-                print(f"Live startup failed ({redact(candidate)}): {reason}", file=sys.stderr, flush=True)
-                if backend is not None:
-                    with suppress(Exception):  # keep the original startup error
-                        await backend.close()
-                if n + 1 < len(candidates):
-                    continue
-                name = redact(spec)
-                await self.emit("live.state", on=False, provider=name, error=first_reason)
-                raise LiveStartError(first_reason) from None
-        if n:
-            log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
-        self.live = agent
-        self.drop_audio()
-        self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
-        # Listening tells clients to drop pending commands and release held input.
-        if not self.turn_busy():
-            await self.label("Listening")
-
-    async def live_stop(self, notify=True, *, disconnected=False):
-        agent, self.live = self.live, None
-        if agent is None:
-            return
-        starts = self.live_starts
-        try:
-            await agent.close()
-        finally:
-            # A replacement may have started while the old backend was closing,
-            # and may even have stopped or been refused already (public #1374):
-            # then `self.live` is None again, but this old end is not news.
-            if notify and self.live is None and self.live_starts == starts:
-                detail = {"error": "live session closed"} if disconnected else {}
-                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -1572,54 +1434,7 @@ class Session:
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
         self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
-        await self.live_stop()
         await self.stop(False)
-
-    @contextmanager
-    def live_turn(self):
-        """Hold the one acting turn for a whole Live batch: every line of one
-        `act` or `draw` call, the target lookups between them, the safety gate
-        and any confirmation the user has not answered yet.
-
-        Yields False when the turn is taken (a planner task, an instant
-        command, an insert, another Live batch, or a stop in progress). The
-        task that holds it may call live_act again inside it.
-        """
-        owner = asyncio.current_task()
-        if self.acting and self.acting_owner is owner:
-            yield True
-            return
-        if self.turn_busy():
-            yield False
-            return
-        self.acting, self.acting_owner = True, owner
-        try:
-            yield True
-        finally:
-            self.acting, self.acting_owner = False, None
-
-    async def live_act(self, lines):
-        """Live tool `act`: the same path as MCP act (safety gate, modes).
-
-        Takes the one acting turn before the first await. Otherwise a typed
-        task, an instant command, or `task` delegate can start while this
-        click is in flight: both share `cmd_id`, the first acknowledgement is
-        dropped, and the model retries an action that already ran.
-        """
-        with self.live_turn() as held:
-            if not held:
-                return ["busy: another action is running (task stop to cancel it)"]
-            self.validate_mode(self.mode)
-            if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
-                return ["denied: " + DryRunOnly.MESSAGE]
-            if self.frames_held is not None:
-                # The last frame may be stale: nothing acts on it.
-                return [self.held_message()]
-            await self.fresh()
-            try:
-                return await self.brain().raw(lines)
-            finally:
-                await self.label("Listening")
 
     async def insert_answer(self, text):
         """Type an answer Morpheus gave into the focused field: one `type`
@@ -1666,13 +1481,8 @@ class Session:
         self.stopping = True
         try:
             cancelled = []
-            tools = []
             self.drop_audio()
             self.audio_overflow = False
-            if self.live is not None:
-                # Live act/draw/delegate tools, not the one calling stop (the
-                # Live `task stop` tool runs this and must finish it).
-                tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
@@ -1682,11 +1492,6 @@ class Session:
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
             waits = [asyncio.gather(*cancelled, return_exceptions=True)]
-            if tools:
-                # A cancelled Live tool lets go of the turn first, then sends
-                # its "stopped by the user" reply. A stalled provider socket can
-                # hold that send for tens of seconds: stop waits for it only briefly.
-                waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
             await asyncio.gather(*waits)
             if self.current:
                 self.stopped.add(self.current)
@@ -1707,7 +1512,6 @@ class Session:
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)
-            cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):

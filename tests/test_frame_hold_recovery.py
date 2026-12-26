@@ -45,8 +45,8 @@ async def finish(ws, work):
     return commands, await work
 
 
-def act(s, entry, lines):
-    return s.live_act(lines) if entry == "live" else s.call("act", lines=lines)
+def act(s, lines):
+    return s.call("act", lines=lines)
 
 
 async def eventually(check, timeout=2):
@@ -87,7 +87,7 @@ def frame_wait(monkeypatch, s):
     return blocked
 
 
-@pytest.mark.parametrize("entry", ["live", "mcp", "planner"])
+@pytest.mark.parametrize("entry", ["mcp", "planner"])
 def test_a_hold_before_the_first_ack_stops_the_remaining_commands(entry):
     async def run():
         async with client("background", target_app="FixtureApp") as (ws, s):
@@ -100,7 +100,7 @@ def test_a_hold_before_the_first_ack_stops_the_remaining_commands(entry):
                 b.cfg.frames_held_max_s = 0.2
                 work = asyncio.create_task(b.run("click the two fixture buttons"))
             else:
-                work = asyncio.create_task(act(s, entry, lines))
+                work = asyncio.create_task(act(s, lines))
             first = (await until(ws, "computer.commands"))["cmds"][0]
             assert first["line"] == lines[0]
             await state(ws, frames_held=HELD)
@@ -133,7 +133,7 @@ def test_a_hold_during_the_last_label_invalidates_that_commands_frame(monkeypatc
                 await label(value)
 
             monkeypatch.setattr(s, "label", hold_in_label)
-            commands, result = await finish(ws, asyncio.create_task(s.live_act(["click 10 10"])))
+            commands, result = await finish(ws, asyncio.create_task(s.call("act", lines=["click 10 10"])))
             assert commands == []
             assert "held:" in result[0]
 
@@ -155,7 +155,7 @@ def test_approving_a_confirmation_after_a_hold_does_not_send_the_action(monkeypa
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("op", ["observe", "decide", "live", "mcp"])
+@pytest.mark.parametrize("op", ["observe", "decide", "mcp"])
 def test_a_clear_waits_for_a_new_frame_before_observing_judging_or_acting(monkeypatch, op):
     async def run():
         async with client("background", target_app="FixtureApp") as (ws, s):
@@ -167,7 +167,7 @@ def test_a_clear_waits_for_a_new_frame_before_observing_judging_or_acting(monkey
             elif op == "decide":
                 request = s.call("decide", questions=[dict(name="saved", kind="predicate", instructions="Saved?")])
             else:
-                request = act(s, op, ["click 10 10"])
+                request = act(s, ["click 10 10"])
             work = asyncio.create_task(request)
             await asyncio.wait_for(blocked.wait(), 2)
             assert not work.done() and not s.pending
@@ -175,7 +175,7 @@ def test_a_clear_waits_for_a_new_frame_before_observing_judging_or_acting(monkey
             commands, result = await finish(ws, work)
             if op == "observe":
                 assert result["seq"] == 18
-            elif op in ("live", "mcp"):
+            elif op == "mcp":
                 assert len(commands) == 1 and commands[0]["frame_seq"] == 18
                 assert result == ["click 10 10 (ok)"]
             else:

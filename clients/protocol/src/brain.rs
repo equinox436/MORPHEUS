@@ -207,16 +207,6 @@ pub struct FrameMeta {
     pub captured: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct LiveStart {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    /// Spoken replies are opt-in: anything but true keeps the voice silent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub speak: Option<bool>,
-}
-
 /// One row of the accessibility table. Role and names are untrusted app text.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
@@ -377,8 +367,6 @@ pub enum ClientEvent {
     ConfirmReply(ConfirmReply),
     ClientState(ClientState),
     FrameMeta(FrameMeta),
-    LiveStart(LiveStart),
-    LiveStop,
     AxResult(AxResult),
     AxElements(AxElements),
     MemorySet(MemorySet),
@@ -415,8 +403,6 @@ impl ClientEvent {
             ev::CONFIRM_REPLY => ClientEvent::ConfirmReply(d(kind, data)?),
             ev::CLIENT_STATE => ClientEvent::ClientState(d(kind, data)?),
             ev::FRAME_META => ClientEvent::FrameMeta(d(kind, data)?),
-            ev::LIVE_START => ClientEvent::LiveStart(d(kind, data)?),
-            ev::LIVE_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::LiveStop)?,
             ev::AX_RESULT => ClientEvent::AxResult(d(kind, data)?),
             ev::AX_ELEMENTS => ClientEvent::AxElements(d(kind, data)?),
             ev::MEMORY_SET => ClientEvent::MemorySet(d(kind, data)?),
@@ -442,8 +428,6 @@ impl ClientEvent {
             ClientEvent::ConfirmReply(_) => ev::CONFIRM_REPLY,
             ClientEvent::ClientState(_) => ev::CLIENT_STATE,
             ClientEvent::FrameMeta(_) => ev::FRAME_META,
-            ClientEvent::LiveStart(_) => ev::LIVE_START,
-            ClientEvent::LiveStop => ev::LIVE_STOP,
             ClientEvent::AxResult(_) => ev::AX_RESULT,
             ClientEvent::AxElements(_) => ev::AX_ELEMENTS,
             ClientEvent::MemorySet(_) => ev::MEMORY_SET,
@@ -554,45 +538,6 @@ pub struct InkDraw {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct LiveState {
-    pub on: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fps: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio_rate: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Speaker {
-    User,
-    Agent,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct LiveTranscript {
-    pub role: Speaker,
-    pub text: String,
-    #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
-    pub is_final: Option<bool>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct LiveActivity {
-    pub who: Speaker,
-    pub active: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interrupted: Option<bool>,
 }
 
 /// One brain envelope as JSON text: brain frames always carry id, session and ts.

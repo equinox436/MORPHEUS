@@ -132,20 +132,14 @@ def test_other_errors_get_no_model_hint(monkeypatch):
         ("openrouter:google/gemini-3.1-flash-lite", "openrouter:google/gemini-3.1-pro", True),
         ("openrouter:google/gemini-3.1-flash-lite", "openrouter:anthropic/claude-haiku-5.5", False),
         ("openrouter:Google/gemini-3.1-flash-lite", "openrouter:google/gemini-3.1-pro", True),
-        ("vercel:openai/gpt-6-luna", "vercel:openai/gpt-6-terra", True),
-        ("vercel:openai/gpt-6-luna", "vercel:xai/grok-5", False),
         ("openrouter:some-model", "openrouter:other-model", False),
         # Specs that wrap another spec compare what they wrap.
         ("structured:openrouter:google/a", "structured:openrouter:google/b", True),
         ("structured:openrouter:google/a", "structured:openrouter:anthropic/b", False),
-        ("jev:openrouter:typesafe/jev-1.14", "typesafe:openrouter:typesafe/jev-1.15", True),
-        ("jev:openrouter:typesafe/jev-1.14", "jev:openrouter:anthropic/x", False),
-        ("jev:openrouter:typesafe/jev-1.14", "jev:jev-1.14", False),
-        ("jev", "jev:jev-1.14", True),
     ],
 )
 def test_the_config_wins_only_on_the_same_company(tmp_path, app, config, wins):
-    """Through a router (OpenRouter, Vercel) or a wrapped spec, the same vendor is not the same company."""
+    """Through a router (OpenRouter) or a wrapped spec, the same vendor is not the same company."""
     cfg = load_config(config_file(tmp_path, f'provider = "{config}"\n'), app_provider=app)
     assert cfg.provider == (config if wins else app)
     assert ("on another service" in cfg.provider_note) is not wins

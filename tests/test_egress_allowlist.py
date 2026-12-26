@@ -1,5 +1,5 @@
 """A caller picks a provider or decider only within what the user configured
-(public #957): MCP morpheus_run_task and the client's live.start."""
+(public #957): MCP morpheus_run_task and the client's task start."""
 
 import asyncio
 
@@ -9,7 +9,6 @@ from test_firstrun import _session
 from morpheus import config as config_mod
 from morpheus.config import Config
 from morpheus.safety import egress
-from morpheus.server.session import LiveStartError
 
 
 def _cfg(**kw):
@@ -28,7 +27,6 @@ def _cfg(**kw):
         ("decider", "none"),
         ("provider", "ollama:llama3"),  # the default address is loopback
         ("provider", "lmstudio:x"),
-        ("decider", "nemotron"),  # its default server is 127.0.0.1
         ("decider", "structured:ollama:llama3"),
         ("live provider", "gemini-live:gemini-4-live"),
     ],
@@ -63,9 +61,6 @@ def test_a_self_hosted_server_off_this_computer_is_not_local():
     cfg = _cfg(base_urls={**Config().base_urls, "ollama": "http://10.0.0.5:11434/v1"})
     with pytest.raises(ValueError, match="not allowed"):
         egress.check("provider", "ollama:llama3", cfg)
-    cfg.base_urls["nemotron"] = "https://decide.example.com/v1"
-    with pytest.raises(ValueError, match="not allowed"):
-        egress.check("decider", "nemotron", cfg)
 
 
 def test_the_users_allowlist_widens_the_choice():
@@ -101,27 +96,6 @@ def test_an_mcp_caller_cannot_route_a_task_to_an_unconfigured_cloud():
             # The configured and local ones still run.
             out = await s.call("run_task", text="open notes", provider="fake:demo", decider="heuristic")
             assert out is not None
-
-    asyncio.run(run())
-
-
-def test_live_start_refuses_a_provider_the_user_did_not_configure():
-    async def run():
-        async with _session(_cfg(), "dry-run") as (_, s):
-            s.owner = False  # any client but the app that started the brain
-            sent = []
-            emit = s.emit
-
-            async def record(kind, **data):
-                sent.append((kind, data))
-                await emit(kind, **data)
-
-            s.emit = record
-            with pytest.raises(LiveStartError, match="not allowed"):
-                await s.live_start("openai-realtime:gpt-realtime")
-            assert s.live is None
-            states = [d for t, d in sent if t == "live.state"]
-            assert states and states[-1]["on"] is False and "not allowed" in states[-1]["error"]
 
     asyncio.run(run())
 

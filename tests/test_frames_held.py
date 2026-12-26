@@ -77,17 +77,6 @@ def test_the_run_stops_and_names_the_cause_when_frames_stay_held():
     asyncio.run(run())
 
 
-def test_live_acts_on_nothing_while_frames_are_held():
-    async def run():
-        async with client("background", target_app="FixtureApp") as (ws, s):
-            await state(ws, frames_held=HELD, frames_held_since=1.0)
-            out = await s.live_act(["click 10 10"])
-            assert len(out) == 1 and out[0].startswith("held: the app is not sending the screen")
-            assert HELD in out[0]
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize(
     "op, args", [("observe", {}), ("act", {"lines": ["click 10 10"]}), ("decide", {"questions": ["is it saved?"]})]
 )

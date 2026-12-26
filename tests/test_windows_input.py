@@ -339,7 +339,7 @@ def test_send_input_failure_surfaces_uipi(monkeypatch):
 @windows_only
 def test_backend_factory_selects_by_platform():
     from morpheus.act.backend import make_input_backend
-    from morpheus.act.quartz import DryRunBackend
+    from morpheus.act.backend import DryRunBackend
     from morpheus.act.windows import WindowsBackend
 
     assert isinstance(make_input_backend(False), DryRunBackend)

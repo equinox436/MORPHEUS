@@ -9,7 +9,7 @@ from io import BytesIO
 
 from PIL import Image
 from .. import draw
-from ..act.quartz import DryRunBackend
+from ..act.backend import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming

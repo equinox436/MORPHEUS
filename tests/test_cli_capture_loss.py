@@ -9,7 +9,7 @@ from PIL import Image
 
 from morpheus import cli, providers
 from morpheus.act import backend
-from morpheus.act.quartz import DryRunBackend
+from morpheus.act.backend import DryRunBackend
 from morpheus.capture import backends, displays
 from morpheus.config import Config
 from morpheus.providers.fake import FakeProvider

@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Morpheus
-Comment=Open-source computer-use agent: full screen by default, Private mode for one app
-Exec=morpheus
-Icon=morpheus
-Terminal=true
-Categories=Utility;

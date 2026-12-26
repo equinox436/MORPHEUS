@@ -20,14 +20,13 @@ from morpheus.config import Config
 from morpheus.server import session as session_mod
 from morpheus.server.session import OVERLAY_CHARS, Session
 
+LIMIT = 40  # the push-to-talk error overlay is 40 characters wide
 VOICED = b"\x00\x10\x00\xf0" * 8000  # speech-like PCM16, not silence
-LIMIT = 40  # app/Sources/MorpheusCore/CompanionNotice.swift: limit
 
 
-def test_overlay_limit_matches_the_app():
-    swift = open("app/Sources/MorpheusCore/CompanionNotice.swift").read()
-    assert f"public static let limit = {LIMIT}" in swift
-    assert OVERLAY_CHARS == LIMIT
+def test_overlay_limit_is_40_characters():
+    # The push-to-talk error overlay is 40 characters wide; messages fit whole.
+    assert OVERLAY_CHARS == 40
 
 
 def _listen(cfg, monkeypatch, stt=None, start=None, capsys=None):

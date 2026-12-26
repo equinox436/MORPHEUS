@@ -440,9 +440,6 @@ def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     monkeypatch.setattr(cli, "_perm_checks", lambda: [])
     monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
     monkeypatch.setattr(cli, "_port_open", lambda *a: False)
-    # No real codex, claude or agy runs in tests.
-    monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("not used", None))
-    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     assert main(["doctor", "--stt", "whisper-local", "--stt-language", "es"]) == 0
     out = capsys.readouterr().out
     assert "Voice (speech-to-text): whisper-local, audio stays on this machine: answers at" in out
@@ -625,7 +622,9 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     assert offline == []
 
 
-def test_live_mode_is_refused_while_voice_stays_on_the_mac():
+def test_instant_commands_run_without_a_model_or_a_live_agent():
+    """Instant commands (no model) take their own path: they never reach a
+    provider, and a missing frame stops them with a plain error."""
     from morpheus.server.session import Session
 
     class WS:
@@ -635,70 +634,14 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
             self.sent.append(json.loads(msg))
 
     async def run():
-        s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
-        with pytest.raises(ValueError, match="voice stays on this machine"):
-            await s.live_start()
-        assert s.live is None
-        return WS.sent
-
-    sent = asyncio.run(run())
-    assert sent[-1]["type"] == "live.state" and sent[-1]["data"]["on"] is False
-    assert "Voice stays on this machine is on" in sent[-1]["data"]["error"]
-
-
-def test_live_refusal_names_the_speech_model_in_use():
-    """#1237: with a speech model on this machine the "Voice stays on this machine"
-    switch can be off, so the refusal names the model instead."""
-    from morpheus.server.session import Session
-
-    class WS:
-        def __init__(self):
-            self.sent = []
-
-        async def send(self, msg):
-            self.sent.append(json.loads(msg))
-
-    async def run():
-        ws = WS()
-        s = Session(Config(stt="whisper:small", live_provider="gemini-live:gemini-4-live"), ws=ws)
-        with pytest.raises(ValueError):
-            await s.live_start()
-        assert s.live is None
-        return ws.sent
-
-    last = asyncio.run(run())[-1]
-    assert last["type"] == "live.state" and last["data"]["on"] is False
-    assert "whisper:small" in last["data"]["error"]
-    assert "Voice stays on this machine" not in last["data"]["error"]
-
-
-def test_instant_commands_never_open_live_while_voice_stays_local():
-    """Instant commands (no model) run next to the Live refusal: they take
-    their own path, never create a live agent, and a live.start on the wire
-    after one is still refused."""
-    from morpheus.server.session import Session
-
-    class WS:
-        sent = []
-
-        async def send(self, msg):
-            self.sent.append(json.loads(msg))
-
-    async def run():
-        cfg = Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live", decider="local", max_seconds=0.5)
+        cfg = Config(stt="whisper-local", decider="local", max_seconds=0.5)
         s = Session(cfg, ws=WS())
         task = await s.start("scroll down")
         assert task and s.job is not None
         await s.job  # no frame here, so it stops with a plain error; it never reaches a model
-        assert s.live is None
-        with pytest.raises(ValueError, match="voice stays on this machine"):
-            await s.receive(json.dumps({"type": "live.start", "data": {}}))
-        assert s.live is None
-        return WS.sent
+        assert s.job.done()
 
-    sent = asyncio.run(run())
-    assert not any(e["type"] == "live.state" and e["data"].get("on") for e in sent)
-    assert [e for e in sent if e["type"] == "live.state"][-1]["data"]["on"] is False
+    asyncio.run(run())
 
 
 I18N = Path(__file__).resolve().parents[1] / "docs" / "i18n"  # dev repo only, not exported
