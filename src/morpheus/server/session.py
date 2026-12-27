@@ -980,6 +980,7 @@ class Session:
                 max_turns=cfg.turns_for(self.mode),
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
+                max_commands_per_turn=cfg.max_commands_per_turn,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,

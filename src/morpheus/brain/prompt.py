@@ -123,9 +123,6 @@ _PROMPTS = {
 def _platform_prompt(platform: str | None = None) -> str:
     return _PROMPTS[resolve_platform(platform)]
 
-
-SYSTEM_PROMPT = _platform_prompt()
-
 # With the Morpheus app as the client, `open "Name"` opens and switches apps in
 # every mode. The terminal runner has no such command and keeps Spotlight.
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
@@ -262,6 +259,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    commands: int = 16,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -280,9 +278,17 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    commands: how many confident command lines one reply may plan. This is
+    the plan bought per model call; every line still passes the safety gate
+    and `_replan_watch` still stops a reply the screen has outgrown.
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
+    # How many confident lines one reply may plan. The template's "at most 6"
+    # is prose, not a limit (the stroke limit is code, MAX_STROKES_PER_TURN),
+    # and the drawing section has its own "at most 6 strokes" whose number a
+    # digit-wise replace would also hit, so the clause is replaced whole.
+    prompt = prompt.replace("(at most 6), then stop", f"(at most {commands}), then stop")
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
@@ -299,6 +305,13 @@ def system_prompt(
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
+
+
+# The default planner prompt, for the brain's own OS. Built through
+# system_prompt() rather than the raw template: the command budget is a
+# setting that rewrites a line of it, so the exported constant has to be the
+# prompt the brain actually sends or the two drift apart.
+SYSTEM_PROMPT = system_prompt()
 
 
 def build_context(

@@ -188,6 +188,11 @@ class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # Command lines one planner reply may plan: the steps bought with one
+    # model call. Every line still runs the safety gate and `_replan_watch`
+    # still ends a reply the screen has outgrown, so a longer plan costs
+    # staleness, not safety. See Config.max_commands_per_turn.
+    max_commands_per_turn: int = 16
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
@@ -1833,6 +1838,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            commands=self.cfg.max_commands_per_turn,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(

@@ -209,6 +209,14 @@ class Config:
     max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # Command lines one planner reply may plan before it stops. This is how
+    # many steps are bought with a single model call: every line still runs
+    # the safety gate and `_replan_watch` still ends the reply when the screen
+    # changes in a way the plan did not expect, so a longer plan costs no
+    # safety, only staleness - the screenshot it was written against ages while
+    # the lines run. Small: a model call per few commands. Large: few model
+    # calls, older plan.
+    max_commands_per_turn: int = 16
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
