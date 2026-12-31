@@ -210,10 +210,48 @@ def _is_backchannel(text: str) -> bool:
     return s in _BACKCHANNEL
 
 
+# What `terminal_confirm` writes when the gate wants an answer. The prompt
+# ends mid-line — `input(prompt)` emits no newline — so it needs its own
+# detection rather than arriving as a finished line.
+_CONFIRM_TAG = "[confirm]"
+_CONFIRM_END = "[y/N]"
+
+
+def _chars(stream):
+    """Characters off a run's stdout, so a prompt that ends mid-line is seen.
+
+    A reader waiting for a newline would block on that prompt forever while
+    the run blocks waiting for us. Sources that only offer whole lines — the
+    runner's test doubles — are expanded instead.
+    """
+    read = getattr(stream, "read", None)
+    if read is None:
+        # Line-only sources (the runner's test doubles) yield logical lines
+        # with no terminator; put it back, or expanding them into characters
+        # would erase every boundary and run the lines together.
+        for line in stream:
+            yield from line
+            if not line.endswith("\n"):
+                yield "\n"
+        return
+    while True:
+        ch = read(1)
+        if not ch:
+            return
+        yield ch
+
+
 class TaskRunner:
     """Executes dashboard-queued tasks one at a time, in a daemon thread."""
 
-    def __init__(self, db_path: Path, conversation: Conversation, dry_run: bool = False) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        conversation: Conversation,
+        dry_run: bool = False,
+        *,
+        confirm_timeout: float = 55.0,
+    ) -> None:
         self.db_path = db_path
         self.conversation = conversation
         self.dry_run = dry_run
@@ -225,12 +263,38 @@ class TaskRunner:
         self._pending_cmds: set[str] = set()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        # A gate confirmation handed to the UI: the prompt text while it
+        # waits, the answer once the user clicks. The run is blocked in
+        # input() for that whole window, so nothing else is being produced.
+        self._confirm_prompt: str | None = None
+        self._confirm_answer: str | None = None
+        # The gate times out at 60s and refuses; answer a little before that
+        # so the run never reaches its deadline first.
+        self._confirm_timeout = confirm_timeout
 
     @property
     def pending_count(self) -> int:
         """Conversation-only commands queued or running right now."""
         with self._lock:
             return len(self._pending_cmds)
+
+    @property
+    def confirm(self) -> str | None:
+        """The gate's confirmation prompt waiting for a click, if any."""
+        with self._lock:
+            return self._confirm_prompt
+
+    def answer_confirm(self, answer: str) -> bool:
+        """Resolve the open prompt. False when none is waiting, or when the
+        answer is not one the gate would accept — a click that lands late
+        must never silently approve a prompt that has already gone."""
+        if answer not in {"y", "n"}:
+            return False
+        with self._lock:
+            if self._confirm_prompt is None:
+                return False
+            self._confirm_answer = answer
+        return True
 
     def enqueue(self, task_id: int) -> threading.Thread:
         with self._lock:
@@ -289,22 +353,68 @@ class TaskRunner:
         ]
         if recent:
             cmd += ["--history", "\n".join(recent)]
-        return cmd + (["--dry-run"] if self.dry_run else ["--live", "--yes-live", "--no-confirm"])
+        # Deliberately no --no-confirm: the gate's own prompt is answered from
+        # the dashboard (see _stream), so sending, deleting, paying or
+        # entering credentials still asks here exactly as on a terminal.
+        return cmd + (["--dry-run"] if self.dry_run else ["--live", "--yes-live"])
+
+    def _absorb(self, line: str) -> bool:
+        """One output line into the conversation; True for a result line."""
+        msg = _conversation_line(line)
+        if not msg:
+            return False
+        self.conversation.add(*msg)
+        return msg[1].startswith(("✓ ", "⚠ "))
+
+    def _ask(self, prompt: str, proc: subprocess.Popen[str]) -> None:
+        """Show the gate's prompt in the dashboard and write back the answer.
+
+        Silence is "no": the wait ends at _confirm_timeout, a little under
+        the gate's own 60s, so the run gets a real refusal rather than
+        reaching its deadline while we are still asking.
+        """
+        with self._lock:
+            self._confirm_prompt = prompt.strip()
+            self._confirm_answer = None
+        deadline = time.monotonic() + self._confirm_timeout
+        answer = "n"
+        while time.monotonic() < deadline:
+            with self._lock:
+                got = self._confirm_answer
+            if got:
+                answer = got
+                break
+            time.sleep(0.1)
+        with self._lock:
+            self._confirm_prompt = None
+            self._confirm_answer = None
+        stdin = getattr(proc, "stdin", None)
+        try:
+            if stdin is not None:
+                stdin.write(answer + "\n")
+                stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass  # the run gave up on the prompt before we answered
 
     def _stream(self, cmd: list[str]) -> tuple[int, bool]:
         """Spawn a run and feed its transcript into the conversation live.
 
-        Null stdin: a prompt that still asks (quit/close shortcuts) reads
-        EOF and is refused instead of hanging the drain. Unbuffered UTF-8
-        stdout: lines reach the conversation as they print, not in one
-        block at exit. Returns (exit code, whether a result line was seen).
+        stdin is a pipe rather than DEVNULL: the gate's confirmation is
+        answered from the dashboard instead of reading EOF and refusing.
+        The only prompt a run can reach is `terminal_confirm`'s — `--yes-live`
+        covers the CLI's other `ask_line` — and it ends mid-line, so the
+        stream is read a character at a time (see `_chars`).
+
+        Unbuffered UTF-8 stdout: lines reach the conversation as they print,
+        not in one block at exit. Returns (exit code, whether a result line
+        was seen).
         """
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
         proc = subprocess.Popen(
             cmd,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -315,11 +425,19 @@ class TaskRunner:
         )
         saw_result = False
         assert proc.stdout is not None
-        for line in proc.stdout:
-            msg = _conversation_line(line)
-            if msg:
-                saw_result = saw_result or msg[1].startswith(("✓ ", "⚠ "))
-                self.conversation.add(*msg)
+        pending = ""
+        for ch in _chars(proc.stdout):
+            pending += ch
+            if ch == "\n":
+                saw_result = self._absorb(pending) or saw_result
+                pending = ""
+            elif pending.startswith(_CONFIRM_TAG) and pending.rstrip().endswith(_CONFIRM_END):
+                # The run is inside input() now: it writes nothing until we
+                # answer, so pausing the drain here cannot back up the pipe.
+                self._ask(pending, proc)
+                pending = ""
+        if pending:
+            saw_result = self._absorb(pending) or saw_result
         return proc.wait(), saw_result
 
     def _run_one(self, task_id: int) -> None:
@@ -398,8 +516,19 @@ async def api_tasks(request: Request) -> JSONResponse:
             "running": runner.running_id,
             "error": runner.last_error,
             "pending": runner.pending_count,
+            "confirm": runner.confirm,
         }
     )
+
+
+async def api_confirm(request: Request) -> JSONResponse:
+    """Answer the gate's open prompt. 409 when none is waiting, so a click
+    that lands after the gate timed out can never approve anything."""
+    body = await _json_body(request)
+    answer = str(body.get("answer") or "").strip().lower()
+    runner: TaskRunner = request.app.state.runner
+    ok = runner.answer_confirm(answer)
+    return JSONResponse({"ok": ok}, status_code=200 if ok else 409)
 
 
 async def api_add(request: Request) -> JSONResponse:
@@ -706,6 +835,7 @@ def create_app(
         Route("/api/tasks", api_tasks, methods=["GET"]),
         Route("/api/tasks", api_add, methods=["POST"]),
         Route("/api/tasks/clear", api_clear, methods=["POST"]),
+        Route("/api/confirm", api_confirm, methods=["POST"]),
         Route("/api/tasks/{id:int}/run", api_run, methods=["POST"]),
         Route("/api/tasks/{id:int}/status", api_status, methods=["POST"]),
         Route("/api/tasks/{id:int}", api_delete, methods=["DELETE"]),

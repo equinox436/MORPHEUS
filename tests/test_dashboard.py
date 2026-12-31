@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +27,7 @@ class _StubRunner:
     running_id = None
     last_error = None
     pending_count = 0
+    confirm = None  # no gate prompt is ever open in these tests
 
     def __init__(self) -> None:
         self.cmds: list[str] = []
@@ -35,6 +38,9 @@ class _StubRunner:
     def enqueue_cmd(self, title: str) -> bool:
         self.cmds.append(title)
         return True
+
+    def answer_confirm(self, answer: str) -> bool:  # noqa: ARG002 - signature parity
+        return False  # nothing is waiting, so nothing can be approved
 
 
 @pytest.fixture()
@@ -361,7 +367,8 @@ def test_runner_executes_and_transcribes(tmp_path: Path, monkeypatch: pytest.Mon
     texts = [m["text"] for m in conversation.list()]
     assert any(t.startswith('▸ type "hello"') for t in texts)
     assert any(t.startswith("✓") and "Notepad" in t for t in texts)
-    assert "--yes-live" in created["cmd"] and "--no-confirm" in created["cmd"]
+    # Confirmations stay on: the dashboard answers the gate's prompt itself.
+    assert "--yes-live" in created["cmd"] and "--no-confirm" not in created["cmd"]
     assert created["env"]["PYTHONUNBUFFERED"] == "1"
 
     store = TaskStore(db)
@@ -501,3 +508,111 @@ def test_cmd_for_history_caps_at_twelve_lines(tmp_path: Path):
 def test_time_passes_for_stats_sample():
     # /api/stats needs two samples for Mbps; the fixture client hits it once.
     time.sleep(0)  # placeholder keeps the module import meaningful for coverage
+
+
+# --- gate confirmations, answered from the dashboard ----------------------
+
+_CONFIRM_PROMPT = "\n[confirm] Delete report 12  (deletes a file). Run it? [y/N] "
+
+
+class _CharStream:
+    """A pipe stand-in: read(1) hands back one character at a time.
+
+    The confirm prompt arrives exactly as `input()` writes it — no trailing
+    newline — which is the whole reason the drain reads characters instead of
+    lines. A line reader would block on that prompt while the run blocked on
+    us, and neither would ever move.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._left = text
+
+    def read(self, n: int = 1) -> str:
+        out, self._left = self._left[:n], self._left[n:]
+        return out
+
+
+def _char_proc(stdout: str):
+    """A FakeProc whose stdin records exactly what the drain writes back."""
+
+    class Proc:
+        def __init__(self) -> None:
+            self.stdout = _CharStream(stdout)
+            self.stdin = io.StringIO()
+
+        def wait(self) -> int:
+            return 0
+
+    return Proc()
+
+
+def _runner_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdout: str, **kwargs):
+    db = tmp_path / "tasks.sqlite"
+    store = TaskStore(db)
+    task = store.add("delete report 12")
+    store.close()
+    proc = _char_proc(stdout)
+    monkeypatch.setattr("morpheus.dashboard.subprocess.Popen", lambda *a, **k: proc)
+    conversation = Conversation()
+    return TaskRunner(db, conversation, **kwargs), proc, conversation, task
+
+
+def test_a_prompt_nobody_answers_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Silence is "no": the gate gets a refusal, and the drain never hangs."""
+    runner, proc, conversation, task = _runner_for(
+        tmp_path,
+        monkeypatch,
+        _CONFIRM_PROMPT + "result: done after 1 turn(s), 0 command(s): Refused.\n",
+        confirm_timeout=0.2,
+    )
+
+    thread = runner.enqueue(task.id)
+    thread.join(timeout=10)
+
+    assert not thread.is_alive(), "the drain hung on a prompt nobody answered"
+    assert proc.stdin.getvalue() == "n\n"
+    assert runner.confirm is None
+    # A prompt is a prompt, not something to say to the user.
+    assert not any("[confirm]" in m["text"] for m in conversation.list())
+
+
+def test_a_click_approves_the_gate_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    runner, proc, _conversation, task = _runner_for(
+        tmp_path,
+        monkeypatch,
+        _CONFIRM_PROMPT + "result: done after 1 turn(s), 0 command(s): Deleted.\n",
+        confirm_timeout=5.0,
+    )
+
+    def click():
+        for _ in range(500):
+            if runner.confirm:
+                runner.answer_confirm("y")
+                return
+            time.sleep(0.01)
+
+    threading.Thread(target=click, daemon=True).start()
+    thread = runner.enqueue(task.id)
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert proc.stdin.getvalue() == "y\n"
+    assert runner.confirm is None
+
+
+def test_only_a_waiting_prompt_can_be_answered(tmp_path: Path):
+    runner = TaskRunner(tmp_path / "tasks.sqlite", Conversation())
+    assert runner.confirm is None
+    # A click landing after the gate timed out must be inert, not approving.
+    assert runner.answer_confirm("y") is False
+    assert runner.answer_confirm("n") is False
+
+    runner._confirm_prompt = _CONFIRM_PROMPT.strip()
+    assert runner.answer_confirm("yes") is False  # not an answer the gate takes
+    assert runner.answer_confirm("y") is True
+
+
+def test_confirm_endpoint_refuses_when_nothing_is_waiting(client: TestClient):
+    assert client.get("/api/tasks").json()["confirm"] is None
+    assert client.post("/api/confirm", json={"answer": "y"}).status_code == 409
+    assert client.post("/api/confirm", json={"answer": "n"}).status_code == 409

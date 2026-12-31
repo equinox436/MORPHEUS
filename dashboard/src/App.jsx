@@ -4,6 +4,7 @@ import LeftPanel from "./components/LeftPanel.jsx";
 import Hologram from "./components/Hologram.jsx";
 import RightPanel from "./components/RightPanel.jsx";
 import BottomBar from "./components/BottomBar.jsx";
+import ConfirmBar from "./components/ConfirmBar.jsx";
 import { cleanSpeech, pickVoice } from "./voice/speak.js";
 
 async function api(path, options) {
@@ -16,6 +17,7 @@ export default function App() {
   const [tasks, setTasks] = useState([]);
   const [runningId, setRunningId] = useState(null);
   const [taskError, setTaskError] = useState(null);
+  const [confirm, setConfirm] = useState(null); // the gate's prompt, waiting for a click
   const [apiUp, setApiUp] = useState(false);
   const [stats, setStats] = useState(null);
   const [config, setConfig] = useState(null);
@@ -40,6 +42,7 @@ export default function App() {
       setTasks(data.tasks);
       setRunningId(data.running);
       setTaskError(data.error);
+      setConfirm(data.confirm); // null unless the gate is waiting on a click
       setApiUp(true);
       busyRef.current =
         !!data.running || (data.pending > 0) || data.tasks.some((t) => t.status !== "done");
@@ -56,6 +59,17 @@ export default function App() {
       // No sidecar (vite-only dev): keep the last snapshot, show API offline.
       setApiUp(false);
     }
+  }, []);
+
+  const answerConfirm = useCallback(async (answer) => {
+    // 409 when the prompt has already gone, so a click that lands late
+    // approves nothing and the banner stays up only until the poll clears it.
+    const data = await api("/api/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answer }),
+    });
+    if (data && data.ok) setConfirm(null);
   }, []);
 
   // Conversation lines stream while a runner is active: poll fast while busy
@@ -264,6 +278,7 @@ export default function App() {
             onToggleVoice={() => setVoiceOn((v) => !v)}
           />
         </main>
+        {confirm && <ConfirmBar prompt={confirm} onAnswer={answerConfirm} />}
         <BottomBar
           onSend={send}
           onAddTask={addTask}
