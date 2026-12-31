@@ -3,6 +3,18 @@ import SectionTitle from "./SectionTitle.jsx";
 import { createTranscriber } from "../voice/transcriber.js";
 import { splitConfirm } from "../voice/confirm.js";
 
+// A speaker's own reply comes back through the microphone, so a transcript
+// that is mostly what was just said is the room rather than the user. That
+// must not count as an interruption, or MORPHEUS would cut itself off
+// mid-sentence every time it spoke with the mic open.
+function isOwnEcho(heard, spoken) {
+  const words = (s) => new Set(String(s || "").toLowerCase().split(/[^a-z0-9']+/).filter(Boolean));
+  const said = words(heard);
+  const playing = words(spoken);
+  if (!said.size || !playing.size) return false;
+  return [...said].filter((w) => playing.has(w)).length / said.size >= 0.75;
+}
+
 function HandSkeleton() {
   return (
     <svg
@@ -60,6 +72,7 @@ export default function BottomBar({
   runningId,
   taskError,
   apiUp,
+  speakingTextRef,
 }) {
   const [text, setText] = useState("");
   const [taskText, setTaskText] = useState("");
@@ -282,6 +295,13 @@ export default function BottomBar({
       if (!merged || merged === lastMergedRef.current) return;
       lastMergedRef.current = merged;
       lastHeardRef.current = Date.now();
+      // Barge-in: real words cut the speaker off at once. Only the speaker
+      // stops — the transcript runs on untouched, so what was said stays
+      // readable and sendable. The mic hears the reply out loud as well, so
+      // words that are mostly that reply are the room, not a user, and must
+      // not make MORPHEUS interrupt itself mid-sentence.
+      const syn = window.speechSynthesis;
+      if (syn?.speaking && !isOwnEcho(merged, speakingTextRef?.current)) syn.cancel();
       updateText(merged);
       if (graceAtRef.current > 0 && !sessionDeadRef.current) {
         // Still talking while reviewing: the window follows the words.

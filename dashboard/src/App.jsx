@@ -31,6 +31,7 @@ export default function App() {
   const spokenRef = useRef(0);
   const convSeenRef = useRef(false);
   const busyRef = useRef(false);
+  const speakingTextRef = useRef(""); // the reply the room is hearing right now
 
   const refreshTasks = useCallback(async () => {
     try {
@@ -124,10 +125,14 @@ export default function App() {
     const syn = window.speechSynthesis;
     if (!syn) return;
     if (fresh.some((m) => m.from === "You")) syn.cancel(); // new turn: flush stale replies
+    speakingTextRef.current = ""; // nothing queued yet, so nothing is being heard
     if (!voiceOn) return;
+    const queued = [];
     for (const m of fresh) {
       if (m.from !== "MORPHEUS" || m.text.startsWith("▸") || m.text.startsWith("✗")) continue;
-      const utter = new SpeechSynthesisUtterance(cleanSpeech(m.text));
+      const line = cleanSpeech(m.text);
+      queued.push(line);
+      const utter = new SpeechSynthesisUtterance(line);
       const voice = pickVoice(voicesRef.current);
       if (voice) {
         utter.voice = voice;
@@ -136,6 +141,9 @@ export default function App() {
       utter.pitch = 0.8; // deeper cadence for the assistant
       syn.speak(utter);
     }
+    // Barge-in needs to tell this voice from the room's copy of it: a mic
+    // left open while MORPHEUS speaks hears the reply come back out loud.
+    speakingTextRef.current = queued.join(" ");
   }, [messages, voiceOn]);
 
   const addTask = useCallback(
@@ -263,6 +271,7 @@ export default function App() {
           runningId={runningId}
           taskError={taskError}
           apiUp={apiUp}
+          speakingTextRef={speakingTextRef}
         />
       </div>
     </div>
