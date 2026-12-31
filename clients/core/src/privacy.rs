@@ -263,26 +263,43 @@ const CONTROLS: [&str; 13] = [
     "terminal",
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
+/// A named section: a form, a nav bar, a panel. It is not itself something to
+/// act on, but it is where the controls around it sit, so a page reads as
+/// structure rather than as a flat list of pixels to guess at.
+const STRUCTURE: [&str; 1] = ["group"];
 
 /// Build the numbered element table of the bound target: enabled controls,
-/// then disabled ones, then text and images, each in reading order; at most
-/// 150 (`truncated` when more). Nodes of other processes, secure fields and
-/// their subtrees, and nodes whose centre is outside the frame are dropped.
+/// then disabled ones, then the named sections they sit in, then text and
+/// images, each in reading order; at most 150 (`truncated` when more). Nodes
+/// of other processes, secure fields and their subtrees, and nodes whose
+/// centre is outside the frame are dropped. A root is never a section row:
+/// the window is the frame, not a part of it.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
     let mut found: Found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
     /// no text keeps the one around it: the field is never dropped.
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], dialog: Option<&str>, out: &mut Found<'a>) {
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        dialog: Option<&str>,
+        root: bool,
+        out: &mut Found<'a>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
-        let group = if CONTROLS.contains(&n.role.as_str()) {
+        let role = n.role.as_str();
+        let section = !root && STRUCTURE.contains(&role) && n.title.as_deref().is_some_and(|t| !t.is_empty());
+        let group = if CONTROLS.contains(&role) {
             Some(if n.enabled { 0 } else { 1 })
-        } else if CONTENT.contains(&n.role.as_str()) {
-            Some(2)
+        } else if section {
+            Some(2) // after what can be acted on, ahead of the text flood
+        } else if CONTENT.contains(&role) {
+            Some(3)
         } else {
             None
         };
@@ -292,11 +309,11 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
         let inner = own.as_deref().or(dialog);
         for c in &n.children {
-            walk(c, binding, frame, inner, out);
+            walk(c, binding, frame, inner, false, out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, None, &mut found);
+        walk(r, binding, frame, None, true, &mut found);
     }
     found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
@@ -487,6 +504,36 @@ mod tests {
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    #[test]
+    fn a_named_section_is_a_row_after_the_controls_but_never_the_window() {
+        let mut win = node("window", "App", APP, [0, 0, 400, 300]);
+        let mut form = node("group", "Credentials", APP, [10, 10, 380, 120]);
+        let mut unlabelled = node("group", "", APP, [10, 140, 380, 60]);
+        unlabelled.title = None;
+        let blank = node("group", "", APP, [10, 210, 380, 60]); // a blank name, not a missing one
+        form.children = vec![
+            node("text", "Welcome", APP, [20, 20, 80, 10]),
+            node("button", "OK", APP, [20, 60, 60, 20]),
+        ];
+        unlabelled.children = vec![node("button", "Cancel", APP, [20, 150, 60, 20])];
+        win.children = vec![form, unlabelled, blank];
+        let (table, truncated) = element_table(&[win], APP, [400, 300]);
+        let rows: Vec<_> = table.iter().map(|e| (e.n.unwrap(), e.title.clone())).collect();
+        // Controls first, then the named section, then the text it holds. The
+        // window is the frame rather than a part of it, and a group with no
+        // name of its own says nothing about where it is.
+        assert_eq!(
+            rows,
+            vec![
+                (1, Some("OK".to_string())),
+                (2, Some("Cancel".to_string())),
+                (3, Some("Credentials".to_string())),
+                (4, Some("Welcome".to_string())),
+            ]
+        );
+        assert!(!truncated);
     }
 
     #[test]
