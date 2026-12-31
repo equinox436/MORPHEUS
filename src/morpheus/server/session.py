@@ -38,6 +38,7 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
+from ..tasks.patterns import PatternObserver
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
@@ -371,6 +372,9 @@ class Session:
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
+        # Sequences this session has seen completed, to offer the repeats
+        # (tasks/patterns.py). Session-scoped like the routines it names.
+        self.patterns = PatternObserver()
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -918,7 +922,7 @@ class Session:
             d["outcome"] = None
         return d
 
-    async def publish_tasks(self, completed=None, candidate=None):
+    async def publish_tasks(self, completed=None, candidate=None, offer=None):
         if self.ws is None:
             return
         # One connection per session: send each task once, then only when its
@@ -938,6 +942,10 @@ class Session:
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
+                    if offer is not None:
+                        # "You've done this N times - want me to automate it?"
+                        # alongside the routine it would save (tasks/patterns.py).
+                        data["pattern"] = offer.payload()
                 await self.emit("task.updated", **data)
                 self._published_tasks[t.id] = version
 
@@ -1192,6 +1200,7 @@ class Session:
 
     async def plan(self, b, t, routine=None):
         candidate = None
+        offer = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -1235,6 +1244,10 @@ class Session:
                     self.asked.add(t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
+                    # Only work the model planned from scratch: a task started
+                    # from a routine already has its automation (tasks/patterns.py).
+                    if candidate is not None and routine is None:
+                        offer = self.patterns.observe(candidate)
             else:
                 message = failure_message(result)
                 if result.status == "timeout" or timed_out(result.error or ""):
@@ -1262,7 +1275,7 @@ class Session:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
-        await self.publish_tasks(t.id, candidate)
+        await self.publish_tasks(t.id, candidate, offer)
         await self.label("Listening")
 
     async def task_crashed(self, t, exc: Exception) -> None:

@@ -469,6 +469,14 @@
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},
+        "pattern": {
+          "type": "object", "required": ["count", "routine"], "additionalProperties": false,
+          "properties": {
+            "count": {"type": "integer", "minimum": 1},
+            "routine": {"$ref": "#/$defs/RoutinePlan"}
+          },
+          "description": "Offer to automate a sequence the user has completed `count` times: the same steps, worded differently each time. Sent only alongside routine, on the task that reached the count. Observation only - the brain never saves or replays it, and the routine is one routines.set would accept."
+        },
         "origin": {"enum": ["user", "model"], "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": [], "origin": "user"}]
