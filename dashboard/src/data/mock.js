@@ -14,10 +14,3 @@ export const aiConfig = [
   { label: "Recognition", value: "Active" },
   { label: "Mode", value: "Local · Offline" },
 ];
-
-export const events = [
-  { time: "09:00", title: "Team Meeting", color: "#ff5f6d" },
-  { time: "12:30", title: "Lunch Break", color: "#ffc371" },
-  { time: "15:00", title: "Project Review", color: "#00e5ff" },
-  { time: "18:30", title: "Gym Session", color: "#a29bfe" },
-];

@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import SectionTitle from "./SectionTitle.jsx";
-import { events } from "../data/mock.js";
 
 function TaskRow({ task, running, onStatus, onRun, onDelete }) {
   const done = task.status === "done";
@@ -136,24 +135,6 @@ export default function RightPanel({
             );
           })}
         </div>
-      </section>
-
-      <section className="panel p-4">
-        <SectionTitle>Today's Events</SectionTitle>
-        <ul className="space-y-2.5">
-          {events.map((e) => (
-            <li key={e.time} className="flex items-center gap-3 text-sm">
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ background: e.color, boxShadow: `0 0 8px ${e.color}` }}
-              />
-              <span className="font-display w-12 text-xs text-white/60">
-                {e.time}
-              </span>
-              <span className="text-white/85">{e.title}</span>
-            </li>
-          ))}
-        </ul>
       </section>
 
       <section className="panel p-4">
