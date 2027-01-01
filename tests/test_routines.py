@@ -250,6 +250,76 @@ def test_no_implicit_access_by_history_or_mcp_and_no_cross_session_catalog(tmp_p
     asyncio.run(run())
 
 
+def test_run_routine_replays_the_plan_it_was_sent_without_registering_one(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            plan = search().candidate("done").payload()
+            await client.session.call("run_routine", plan=plan)
+            await asyncio.wait_for(client.session.job, timeout=4)
+            assert client.lines == ['type #1 "Jev"', "press #2"]
+            # The plan travelled with the request: the session's catalog stays
+            # the client's, and no other client's file was read to run it.
+            assert client.session.routines == {}
+
+    asyncio.run(run())
+
+
+def test_run_routine_refuses_a_plan_that_could_not_have_been_registered(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            bad = send_plan()
+            bad["steps"][0]["line"] = "press #3"  # a raw line, never a routine step
+            with pytest.raises(ValueError):
+                await client.session.call("run_routine", plan=bad)
+            with pytest.raises(ValueError, match="plan"):
+                await client.session.call("run_routine")
+            assert client.data("task.updated") == []  # refused before anything started
+
+    asyncio.run(run())
+
+
+def test_run_routine_is_bound_by_the_same_capture_rule_as_a_named_run(tmp_path, monkeypatch):
+    """A plan handed over by name or by the dashboard's Run button meets the
+    private-capture check either way: a routine aimed at one app never
+    replays while the frames are another app's, and never without a target
+    the frames belong to."""
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            plan = search().candidate("done").payload()
+            client.session.target_app = "Other"  # frames: another app
+            with pytest.raises(ValueError, match="share the routine"):
+                await client.session.call("run_routine", plan=plan)
+            client.session.capture_mode = "screen"  # frames: the whole screen
+            client.session.target_app = "FixtureApp"
+            with pytest.raises(ValueError, match="share the routine"):
+                await client.session.call("run_routine", plan=plan)
+            assert client.data("task.updated") == []  # nothing ran under either
+            # The matching case still runs: FixtureApp in front, app frames.
+            client.session.capture_mode = "app"
+            await client.session.call("run_routine", plan=plan)
+            await asyncio.wait_for(client.session.job, timeout=4)
+            assert client.lines == ['type #1 "Jev"', "press #2"]
+
+    asyncio.run(run())
+
+
+def test_run_task_still_cannot_reach_a_routine_by_name(tmp_path, monkeypatch):
+    """The control channel marks run_task user=False on purpose: an MCP
+    client is not the user, so naming a routine gets it planned, not
+    replayed. Only run_routine — which sends the plan itself — replays."""
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            await client.register()
+            planner = FakeProvider(script=['done "ordinary task"'])
+            monkeypatch.setattr("morpheus.server.session.get_provider", lambda *_: planner)
+            await client.session.call("run_task", text="run weekly report")
+            await client.session.job
+            assert all(line.startswith("done ") for line in client.lines)
+
+    asyncio.run(run())
+
+
 def test_bad_registration_is_atomic_and_no_client_can_upload_command_lines(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch) as client:

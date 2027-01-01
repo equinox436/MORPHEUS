@@ -1,4 +1,5 @@
 import SectionTitle from "./SectionTitle.jsx";
+import Workflows from "./Workflows.jsx";
 import { systemStats, aiConfig } from "../data/mock.js";
 
 function greeting() {
@@ -8,7 +9,17 @@ function greeting() {
   return "Good Evening";
 }
 
-export default function LeftPanel({ stats, config, providerError, onChangeProvider }) {
+export default function LeftPanel({
+  stats,
+  config,
+  providerError,
+  onChangeProvider,
+  workflows,
+  workflowError,
+  onRunWorkflow,
+  onSaveWorkflow,
+  onDismissOffer,
+}) {
   // Mock values render until the sidecar's /api/stats and /api/config land.
   const live = stats != null && stats.available !== false;
   const bars = live
@@ -32,6 +43,14 @@ export default function LeftPanel({ stats, config, providerError, onChangeProvid
           How can I help you today?
         </p>
       </section>
+
+      <Workflows
+        data={workflows}
+        error={workflowError}
+        onRun={onRunWorkflow}
+        onSave={onSaveWorkflow}
+        onDismiss={onDismissOffer}
+      />
 
       <section className="panel p-3.5">
         <SectionTitle>System Status</SectionTitle>

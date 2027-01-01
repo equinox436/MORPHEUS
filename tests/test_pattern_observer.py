@@ -134,3 +134,26 @@ def test_the_offer_reaches_the_client_on_task_updated(tmp_path, monkeypatch):
             assert "routine" in updates[-1]  # the offer rides the routine's event
 
     asyncio.run(run())
+
+
+def test_the_dashboard_asks_the_brain_for_the_offer_and_can_drop_it(tmp_path, monkeypatch):
+    """The dashboard never sees task.updated: it asks this session over the
+    control channel (op "pattern") and gets exactly the offer the app was
+    shown. Reading it never acts, and dismiss drops it — no save, no run."""
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            script = 'type #1 "Jev"\npress #2\ndone "searched"\n'
+            monkeypatch.setattr(
+                "morpheus.server.session.get_provider", lambda *_: FakeProvider(script=[script])
+            )
+            for _ in range(OBSERVE_AFTER):
+                client.frame(FIELD, BUTTON, SEND)
+                await client.ask("search for Jev")
+            offer = await client.session.call("pattern")
+            assert offer["count"] == OBSERVE_AFTER
+            assert offer["routine"] == search().candidate("done").payload()
+            assert await client.session.call("pattern", dismiss=True) is None
+            assert await client.session.call("pattern") is None
+
+    asyncio.run(run())

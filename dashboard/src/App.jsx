@@ -12,6 +12,22 @@ async function api(path, options) {
   return res.ok ? res.json() : null;
 }
 
+// A POST whose failure matters: the sidecar answers workflow refusals in
+// {error} (the brain's own words), and api() drops non-2xx bodies.
+async function post(path, body) {
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok && !!data?.ok, data };
+  } catch {
+    return { ok: false, data: { error: "sidecar unreachable" } };
+  }
+}
+
 export default function App() {
   const [messages, setMessages] = useState([]);
   const [tasks, setTasks] = useState([]);
@@ -22,6 +38,8 @@ export default function App() {
   const [stats, setStats] = useState(null);
   const [config, setConfig] = useState(null);
   const [providerError, setProviderError] = useState(null);
+  const [workflows, setWorkflows] = useState(null); // /api/routines snapshot
+  const [workflowError, setWorkflowError] = useState(null);
   const [voiceOn, setVoiceOn] = useState(() => {
     try {
       return localStorage.getItem("morpheus.voice") !== "0";
@@ -107,6 +125,61 @@ export default function App() {
     const t = setInterval(refreshStats, 4000);
     return () => clearInterval(t);
   }, [refreshStats]);
+
+  // Saved workflows plus the brain's state: two round trips on the sidecar's
+  // side, so its own cadence — Run needs to know whether a brain is there
+  // before the click, not after.
+  const refreshWorkflows = useCallback(async () => {
+    try {
+      const data = await api("/api/routines");
+      if (data) setWorkflows(data);
+    } catch {
+      // Sidecar gone: keep the last snapshot.
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshWorkflows();
+    const t = setInterval(refreshWorkflows, 4000);
+    return () => clearInterval(t);
+  }, [refreshWorkflows]);
+
+  // Run one saved workflow: the sidecar sends its plan to the brain, which
+  // replays it through the same session the app uses — gate, acting lock and
+  // private-capture check included. A refusal comes back in chat and here.
+  const runWorkflow = useCallback(
+    async (name) => {
+      setWorkflowError(null);
+      const { ok, data } = await post("/api/routines/run", { name });
+      if (!ok) setWorkflowError(data?.error || "the brain did not take it");
+      refreshTasks(); // the transcript echo lands in the conversation
+      refreshWorkflows();
+    },
+    [refreshTasks, refreshWorkflows],
+  );
+
+  // Accept the pattern observer's offer: same validation as a registration
+  // (Routine.read on the sidecar), then the offer is dropped so the card
+  // does not come back on the next poll.
+  const saveWorkflow = useCallback(
+    async (name, plan) => {
+      setWorkflowError(null);
+      const saved = await post("/api/routines", { name, plan });
+      if (!saved.ok) {
+        setWorkflowError(saved.data?.error || "could not save that workflow");
+        return;
+      }
+      await post("/api/pattern/dismiss");
+      refreshWorkflows();
+    },
+    [refreshWorkflows],
+  );
+
+  const dismissOffer = useCallback(async () => {
+    setWorkflowError(null);
+    await post("/api/pattern/dismiss");
+    refreshWorkflows();
+  }, [refreshWorkflows]);
 
   // Voice replies: browser TTS, no network. Voices arrive async.
   useEffect(() => {
@@ -240,15 +313,17 @@ export default function App() {
   // runs it and the transcript lands in /api/conversation, but no Reminders
   // row is booked — only Task Planning creates those. While the same text is
   // still queued or running the sidecar drops the duplicate, which is what
-  // used to let a live run re-queue itself through Return.
+  // used to let a live run re-queue itself through Return. Refresh either
+  // way: a refusal (409 — no brain, unknown workflow) is written into the
+  // transcript too, and waiting for the next idle tick made it appear late.
   const send = async (text) => {
-    const data = await api("/api/tasks", {
+    await api("/api/tasks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, track: false }),
     });
     // Refresh so the pending count flips polling to the fast cadence.
-    if (data) refreshTasks();
+    refreshTasks();
   };
 
   return (
@@ -262,6 +337,11 @@ export default function App() {
             config={config}
             providerError={providerError}
             onChangeProvider={changeProvider}
+            workflows={workflows}
+            workflowError={workflowError}
+            onRunWorkflow={runWorkflow}
+            onSaveWorkflow={saveWorkflow}
+            onDismissOffer={dismissOffer}
           />
           <div className="relative min-h-[280px] min-w-0 md:min-h-0">
             <Hologram />

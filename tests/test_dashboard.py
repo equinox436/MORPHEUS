@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import socket
 import threading
 import time
 from pathlib import Path
@@ -616,3 +618,140 @@ def test_confirm_endpoint_refuses_when_nothing_is_waiting(client: TestClient):
     assert client.get("/api/tasks").json()["confirm"] is None
     assert client.post("/api/confirm", json={"answer": "y"}).status_code == 409
     assert client.post("/api/confirm", json={"answer": "n"}).status_code == 409
+
+
+# ------------------------------------------------- saved workflows (routines)
+_PLAN = {"request": "open the daily report", "target": "FixtureApp", "steps": [{"action": "plan"}]}
+
+
+def _brain(monkeypatch, reply: dict) -> list:
+    """Stand in for the control channel: record each op, answer `reply`."""
+    calls: list[tuple[str, dict]] = []
+
+    async def fake(op: str, **args):
+        calls.append((op, args))
+        return reply
+
+    monkeypatch.setattr("morpheus.dashboard._brain_call", fake)
+    return calls
+
+
+def test_routines_list_is_empty_and_says_the_brain_is_down(client: TestClient, monkeypatch):
+    monkeypatch.setattr("morpheus.dashboard._control_endpoints", lambda: [])
+    body = client.get("/api/routines").json()
+    assert body["routines"] == [] and body["problems"] == []
+    assert body["offer"] is None  # nothing offered when no brain is there
+    # Said plainly, before anyone reaches for Run.
+    assert body["brain"] == {"connected": False, "reason": "the brain is not running; start `morpheus serve`"}
+
+
+def test_saving_a_workflow_lists_it(client: TestClient):
+    r = client.post("/api/routines", json={"name": "Daily Report", "plan": _PLAN})
+    assert r.status_code == 201 and r.json() == {"ok": True, "name": "Daily Report"}
+    body = client.get("/api/routines").json()
+    assert body["routines"] == [{"name": "Daily Report", "request": "open the daily report", "steps": 1}]
+
+
+def test_saving_refuses_what_the_brain_would_refuse(client: TestClient):
+    bad = {"request": "x", "target": "y", "steps": [{"action": "click"}]}  # a raw action
+    assert client.post("/api/routines", json={"name": "Sneaky", "plan": bad}).status_code == 400
+    assert client.post("/api/routines", json={"name": "   ", "plan": _PLAN}).status_code == 400
+    assert client.post("/api/routines", json={"name": "x"}).status_code == 400
+    assert client.get("/api/routines").json()["routines"] == []  # nothing slipped past
+
+
+def test_run_sends_the_saved_plan_to_the_brain(client: TestClient, monkeypatch):
+    client.post("/api/routines", json={"name": "Daily Report", "plan": _PLAN})
+    calls = _brain(monkeypatch, {"value": None})
+    r = client.post("/api/routines/run", json={"name": "daily report"})
+    assert r.status_code == 200 and r.json() == {"ok": True, "name": "Daily Report"}
+    # The plan travels with the request; the brain reads it back itself.
+    assert calls == [("run_routine", {"plan": _PLAN})]
+    # The click lands in the transcript like the words would.
+    said = client.get("/api/conversation").json()["messages"]
+    assert said == [
+        {"from": "You", "text": "run Daily Report"},
+        {"from": "MORPHEUS", "text": "▸ running Daily Report"},
+    ]
+
+
+def test_run_of_a_missing_workflow_is_404_and_a_down_brain_is_409(client: TestClient, monkeypatch):
+    assert client.post("/api/routines/run", json={"name": "nothing"}).status_code == 404
+    client.post("/api/routines", json={"name": "Daily Report", "plan": _PLAN})
+    _brain(monkeypatch, {"error": "the MORPHEUS app is not connected to the brain"})
+    r = client.post("/api/routines/run", json={"name": "Daily Report"})
+    assert r.status_code == 409
+    assert "not connected" in r.json()["error"]  # the brain's own words
+    said = client.get("/api/conversation").json()["messages"]
+    assert said[-1]["text"] == "✗ the MORPHEUS app is not connected to the brain"
+
+
+def test_run_by_name_in_chat_replays_and_never_plans(client: TestClient, monkeypatch):
+    client.post("/api/routines", json={"name": "Daily Report", "plan": _PLAN})
+    calls = _brain(monkeypatch, {"value": None})
+    r = client.post("/api/tasks", json={"text": "run the daily report", "track": False})
+    assert r.status_code == 201 and r.json() == {"ok": True, "routine": "Daily Report"}
+    assert calls == [("run_routine", {"plan": _PLAN})]
+    assert client.app.state.runner.cmds == []  # no `morpheus run` child spawned
+    said = client.get("/api/conversation").json()["messages"]
+    assert said[-1] == {"from": "MORPHEUS", "text": "▸ running Daily Report"}
+
+
+def test_run_by_name_reports_a_down_brain_in_chat(client: TestClient, monkeypatch):
+    client.post("/api/routines", json={"name": "Daily Report", "plan": _PLAN})
+    _brain(monkeypatch, {"error": "the brain is not running; start `morpheus serve`"})
+    r = client.post("/api/tasks", json={"text": "run daily report", "track": False})
+    assert r.status_code == 409 and r.json()["ok"] is False
+    said = client.get("/api/conversation").json()["messages"]
+    assert said[-1]["from"] == "MORPHEUS" and "not running" in said[-1]["text"]
+    assert client.app.state.runner.cmds == []
+
+
+def test_ordinary_text_still_reaches_the_runner(client: TestClient, monkeypatch):
+    calls = _brain(monkeypatch, {"value": None})
+    r = client.post("/api/tasks", json={"text": "open notepad", "track": False})
+    assert r.status_code == 201
+    assert calls == []  # only a `run <name>` text goes to the brain
+    assert client.app.state.runner.cmds == ["open notepad"]
+
+
+def test_routines_list_carries_the_pattern_offer(client: TestClient, monkeypatch):
+    seen: list[tuple[str, dict]] = []
+
+    async def fake(op: str, **args):
+        seen.append((op, args))
+        return {"value": []} if op == "tasks" else {"value": {"count": 4, "routine": _PLAN}}
+
+    monkeypatch.setattr("morpheus.dashboard._brain_call", fake)
+    body = client.get("/api/routines").json()
+    assert body["brain"]["connected"] is True
+    assert body["offer"] == {"count": 4, "routine": _PLAN}
+    assert [op for op, _ in seen] == ["tasks", "pattern"]  # status, then offer
+    # Saving or refusing the offer drops it, so the card does not come back.
+    assert client.post("/api/pattern/dismiss").status_code == 200
+    assert seen[-1] == ("pattern", {"dismiss": True})
+
+
+def test_dismiss_without_a_brain_is_409(client: TestClient, monkeypatch):
+    _brain(monkeypatch, {"error": "the brain is not running; start `morpheus serve`"})
+    assert client.post("/api/pattern/dismiss").status_code == 409
+
+
+def test_a_stale_control_file_still_says_the_brain_is_not_running(client: TestClient, tmp_path, monkeypatch):
+    """`morpheus serve` publishes control-<port>.json and removes it on a
+    clean exit; a crash leaves it behind pointing at a dead port. That is
+    the same answer as never having started: start `morpheus serve` — not
+    a vague timeout."""
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()  # nothing listens there any more
+    home = tmp_path / "home"
+    (home / ".morpheus").mkdir(parents=True)
+    (home / ".morpheus" / "control-1.json").write_text(
+        json.dumps({"port": dead_port, "token": "a-token"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    body = client.get("/api/routines").json()
+    assert body["brain"] == {"connected": False, "reason": "the brain is not running; start `morpheus serve`"}
+    assert body["offer"] is None

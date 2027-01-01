@@ -12,19 +12,29 @@ backed by the same SQLite store the brain reads:
     GET    /api/stats               CPU/RAM/battery/network/temperature
     GET    /api/config              provider/decider/stt rows for the UI
     POST   /api/config              {"provider": "gemini:model"} switch planner
+    GET    /api/routines            saved workflows + brain state + offer
+    POST   /api/routines            {"name", "plan"} save one (validated)
+    POST   /api/routines/run        {"name"} replay one through the brain
+    POST   /api/pattern/dismiss     drop the pending "automate this" offer
     GET    /api/conversation        the live run transcript
     POST   /api/stt                 raw PCM -> {"text"} (the orb's ears)
 
 Tasks added through the API run one at a time in a background thread by
 spawning
 
-    morpheus run --text <title> --live --yes-live --no-confirm
+    morpheus run --text <title> --live --yes-live
 
-the CLI's non-interactive live mode: stdin is the null device so no prompt
-can hang (quit/close shortcuts read EOF and are refused), deny rules still
-apply, and `--yes-live` skips the typed "live" gate. `morpheus dashboard
+the CLI's live mode. `--yes-live` skips the typed "live" gate and deny
+rules still apply. stdin is a pipe rather than the null device so the
+gate's own confirmation prompt reaches the dashboard (TaskRunner._ask)
+instead of reading EOF — sending, deleting, paying or entering
+credentials asks here exactly as on a terminal. `morpheus dashboard
 --dry-run` spawns the same run with --dry-run instead — plans only,
 nothing is injected.
+
+Workflows are the exception: a saved routine replays through the brain's
+own session, not through a `morpheus run` child, because only that
+session holds the app's element table (see _brain_call).
 
 Commands posted with track=false (the command bar and the mic) take the
 same path but never book a row: the transcript alone lands in the
@@ -42,6 +52,8 @@ reported in the API (`error`) and the drain moves on to the next task.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import re
 import subprocess
@@ -64,6 +76,8 @@ from .config import CONFIG_PATHS, save_provider, split_spec
 from .first_model import LOCAL_DEFAULT, default_model
 from .providers import VENDORS
 from .tasks import TaskStore
+from .tasks.routines import name_key
+from .tasks.routines_store import RoutineStore
 
 try:  # dashboard-only dependency: without it the API works, stats answer off
     import psutil
@@ -498,6 +512,92 @@ class TaskRunner:
                 self._pending_cmds.discard(title)
 
 
+# `morpheus serve` publishes one control channel per run at
+# ~/.morpheus/control-<port>.json (server/__init__.socket_path): a loopback
+# port and a fresh random token, and every request must carry that token. A
+# stale file names a port nobody listens on any more, which the connect
+# below simply fails on.
+_CONTROL_GLOB = "control-*.json"
+_CONTROL_TIMEOUT = 1.0
+_CONTROL_MAX = 3
+
+
+def _control_endpoints() -> list[tuple[int, str]]:
+    """(port, token) for the control channels running brains have published."""
+    out: list[tuple[int, str]] = []
+    for path in sorted((Path.home() / ".morpheus").glob(_CONTROL_GLOB))[:_CONTROL_MAX]:
+        try:
+            info = json.loads(path.read_text(encoding="utf-8"))
+            port, token = info["port"], info["token"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # half-written, or not the shape a brain writes
+        if type(port) is int and isinstance(token, str):
+            out.append((port, token))
+    return out
+
+
+async def _brain_call(op: str, **args) -> dict:
+    """Run `op` on the brain's local control channel.
+
+    Answers {"value": ...} when the brain took it and {"error": ...} when it
+    did not, so a refusal reaches the UI in the brain's own words rather
+    than as a generic failure. The channel is the app's: run_task there is
+    marked user=False on purpose (an MCP client is not the user), which is
+    why a workflow asks for run_routine and sends its plan along with it.
+    """
+    endpoints = _control_endpoints()
+    if not endpoints:
+        return {"error": "the brain is not running; start `morpheus serve`"}
+    last = "the brain is not running; start `morpheus serve`"
+    for port, token in endpoints:
+        writer = None
+        try:
+            # Phase one: get a connection. A dead port refuses — Windows
+            # surfaces that after its own retry, past our deadline, so a
+            # timeout lands in the same place — while a listening brain
+            # accepts at once. asyncio.timeout, not wait_for:
+            # tests/test_no_wait_for.py.
+            async with asyncio.timeout(_CONTROL_TIMEOUT):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        except (OSError, TimeoutError):
+            last = "the brain is not running; start `morpheus serve`"
+            continue
+        try:
+            # Phase two: it took the connection, so now it must answer.
+            async with asyncio.timeout(_CONTROL_TIMEOUT):
+                writer.write((json.dumps({"token": token, "op": op, **args}) + "\n").encode())
+                await writer.drain()
+                line = await reader.readline()
+        except (OSError, TimeoutError):
+            last = "the brain did not answer"  # listening, but not replying
+            continue
+        finally:
+            writer.close()
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            reply = None
+        if not isinstance(reply, dict):
+            last = "the brain sent an answer this build cannot read"
+            continue
+        if reply.get("offline"):
+            return {"error": "the MORPHEUS app is not connected to the brain"}
+        return reply
+    return {"error": last}
+
+
+async def _brain_status() -> dict:
+    """Whether a brain is reachable, without asking it to do anything.
+
+    `tasks` is the cheapest op the channel has — it lists tasks and starts
+    none — and the hub answers {"offline": true} when no app is connected.
+    """
+    reply = await _brain_call("tasks")
+    if "error" in reply:
+        return {"connected": False, "reason": reply["error"]}
+    return {"connected": True, "reason": ""}
+
+
 async def _json_body(request: Request) -> dict:
     try:
         body = await request.json()
@@ -548,6 +648,18 @@ async def api_add(request: Request) -> JSONResponse:
             # never hand it to the planner (it used to type "Mm." on screen).
             request.app.state.conversation.add("You", text)
             return JSONResponse({"ok": True, "backchannel": True}, status_code=201)
+        saved = request.app.state.routines.find(text)
+        if saved is not None:
+            # "run <name>": a saved workflow, replayed through the brain's
+            # session instead of planned again. Same match the app makes for
+            # text typed there, so a name means one thing on both surfaces.
+            request.app.state.conversation.add("You", text)
+            reply = await _brain_call("run_routine", plan=saved[1].payload())
+            if "error" in reply:
+                request.app.state.conversation.add("MORPHEUS", f"✗ {reply['error']}")
+                return JSONResponse({"ok": False, "error": reply["error"]}, status_code=409)
+            request.app.state.conversation.add("MORPHEUS", f"▸ running {saved[0]}")
+            return JSONResponse({"ok": True, "routine": saved[0]}, status_code=201)
         if not runner.enqueue_cmd(text):
             return JSONResponse({"ok": True, "duplicate": True})
         request.app.state.conversation.add("You", text)
@@ -811,6 +923,95 @@ async def api_config_set(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "config": _config_payload(cfg)})
 
 
+async def api_routines(request: Request) -> JSONResponse:
+    """Saved workflows, whether a brain is there to run one, and any offer.
+
+    The list is a file read; `brain` and `offer` are two cheap round trips
+    to the control channel, so the UI can say the app is not connected
+    before the user reaches for Run rather than after the click — and can
+    show the observer's "you've done this N times" offer, which exists
+    only inside the app's session.
+    """
+    store: RoutineStore = request.app.state.routines
+    kept, bad = store.entries()
+    brain = await _brain_status()
+    offer = None
+    if brain["connected"]:
+        reply = await _brain_call("pattern")
+        if "value" in reply:
+            offer = reply["value"]
+    return JSONResponse(
+        {
+            "routines": [
+                {"name": name, "request": routine.request, "steps": len(routine.steps)}
+                for name, routine in sorted(kept, key=lambda item: name_key(item[0]))
+            ],
+            "problems": bad,
+            "brain": brain,
+            "offer": offer,
+        }
+    )
+
+
+async def api_pattern_dismiss(request: Request) -> JSONResponse:
+    """Drop the pending pattern offer — it was saved, or it was refused."""
+    reply = await _brain_call("pattern", dismiss=True)
+    if "error" in reply:
+        return JSONResponse({"error": reply["error"]}, status_code=409)
+    return JSONResponse({"ok": True})
+
+
+async def api_routine_save(request: Request) -> JSONResponse:
+    """Save one workflow.
+
+    The plan is not trusted here: Routine.read refuses it exactly as
+    routines.set would, so what is stored is only ever something the brain
+    can replay — nothing secret, no element outside a routine's reach, no
+    field the plan did not declare.
+    """
+    body = await _json_body(request)
+    name, plan = body.get("name"), body.get("plan")
+    if not isinstance(name, str) or not name.strip():
+        return JSONResponse({"error": "a workflow needs a name"}, status_code=400)
+    if not isinstance(plan, dict):
+        return JSONResponse({"error": "a workflow needs a plan"}, status_code=400)
+    store: RoutineStore = request.app.state.routines
+    try:
+        stored = store.save(name, plan)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"ok": True, "name": stored}, status_code=201)
+
+
+async def api_routine_run(request: Request) -> JSONResponse:
+    """Replay one saved workflow through the brain's own session.
+
+    The plan travels with the request and is read back by the brain through
+    Routine.read, so what replays is exactly what was saved. The brain
+    answers in its own words — no app connected, Private mode off, the
+    routine's target is not the one in front — and that is what the UI shows.
+    """
+    body = await _json_body(request)
+    name = body.get("name")
+    if not isinstance(name, str) or not name_key(name):
+        return JSONResponse({"error": "which workflow?"}, status_code=400)
+    store: RoutineStore = request.app.state.routines
+    kept, _ = store.entries()
+    hit = next(((n, r) for n, r in kept if name_key(n) == name_key(name)), None)
+    if hit is None:
+        return JSONResponse({"error": "unknown workflow"}, status_code=404)
+    # The click is the same act as typing "run <name>" in the bar, so it
+    # lands in the transcript the same way — including the refusal.
+    conversation = request.app.state.conversation
+    conversation.add("You", f"run {hit[0]}")
+    reply = await _brain_call("run_routine", plan=hit[1].payload())
+    if "error" in reply:
+        conversation.add("MORPHEUS", f"✗ {reply['error']}")
+        return JSONResponse({"error": reply["error"]}, status_code=409)
+    conversation.add("MORPHEUS", f"▸ running {hit[0]}")
+    return JSONResponse({"ok": True, "name": hit[0]})
+
+
 def _find_dist(explicit: str | None) -> Path | None:
     candidates = [Path(explicit)] if explicit else []
     candidates += [
@@ -843,6 +1044,10 @@ def create_app(
         Route("/api/config", api_config, methods=["GET"]),
         Route("/api/config", api_config_set, methods=["POST"]),
         Route("/api/conversation", api_conversation, methods=["GET"]),
+        Route("/api/routines", api_routines, methods=["GET"]),
+        Route("/api/routines", api_routine_save, methods=["POST"]),
+        Route("/api/routines/run", api_routine_run, methods=["POST"]),
+        Route("/api/pattern/dismiss", api_pattern_dismiss, methods=["POST"]),
         Route("/api/stt", api_stt, methods=["POST"]),
     ]
     if dist is not None:
@@ -862,6 +1067,9 @@ def create_app(
     )
     app.state.db_path = db_path
     app.state.cfg = cfg
+    # Saved workflows live next to the store they are planned from, so a
+    # dashboard pointed at a different data folder keeps its own routines.
+    app.state.routines = RoutineStore.in_data_dir(db_path.parent)
     # Where POST /api/config writes the chosen provider (the --config path
     # when one was given, else the default user config).
     app.state.config_path = Path(config_path).expanduser() if config_path else CONFIG_PATHS[0]

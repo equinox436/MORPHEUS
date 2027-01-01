@@ -39,7 +39,7 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.patterns import PatternObserver
-from ..tasks.routines import Recording
+from ..tasks.routines import Recording, Routine
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -375,6 +375,10 @@ class Session:
         # Sequences this session has seen completed, to offer the repeats
         # (tasks/patterns.py). Session-scoped like the routines it names.
         self.patterns = PatternObserver()
+        # The offer the observer last made, kept here as well as sent on the
+        # wire: the dashboard never sees the app's events, so it asks this
+        # session for it over the control channel (op "pattern").
+        self.pattern_offer = None
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -1067,21 +1071,30 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, routine=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+        routine: a plan the caller already holds, already read back through
+        Routine.read by whoever supplied it. Name matching happens only for a
+        user task, so a caller that names its own plan cannot pick one up by
+        a resemblance, and every plan reaches the private-capture check below
+        whichever way it arrived."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
-        routine = None
-        if user and key is None and provider is None:
+        if routine is None and user and key is None and provider is None:
             routine = routines.match(self.routines, text)
-            if routine and (
-                not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
-            ):
-                raise ValueError("share the routine's target app in an acting mode or dry-run")
+        # One rule for every routine, however it arrived: matched by a name
+        # the user typed, or handed over as a plan by the dashboard's Run
+        # button. A routine names elements of one app, so it may only run
+        # while the frames are that app's (Private mode) in an acting mode —
+        # never in guide, never aimed at another app.
+        if routine is not None and (
+            not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
+        ):
+            raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1248,6 +1261,8 @@ class Session:
                     # from a routine already has its automation (tasks/patterns.py).
                     if candidate is not None and routine is None:
                         offer = self.patterns.observe(candidate)
+                        if offer is not None:
+                            self.pattern_offer = offer.payload()
             else:
                 message = failure_message(result)
                 if result.status == "timeout" or timed_out(result.error or ""):
@@ -1571,6 +1586,17 @@ class Session:
                 )
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
+            case "pattern":
+                # The dashboard's "save this as a workflow?" card: the offer
+                # the observer made in this session (tasks/patterns.py), which
+                # only this session holds. Reading it never acts and saving is
+                # not done here — the dashboard stores the plan through
+                # Routine.read like any other. dismiss drops the offer once it
+                # is saved or refused, so the card does not come back.
+                if args.get("dismiss"):
+                    self.pattern_offer = None
+                    return None
+                return self.pattern_offer
             case "task_status":
                 t = self.tasks.get(args["id"])
                 if t is None:
@@ -1587,6 +1613,22 @@ class Session:
             case "stop":
                 await self.stop()
                 return dict(stopped=True)
+            case "run_routine":
+                # The dashboard's Run button: a routine saved on this machine,
+                # sent along with the request to run it. The plan is read back
+                # through Routine.read — the validation routines.set applies —
+                # so nothing reaches replay that a registration would have
+                # refused, and no other client's file is read. run_task stays
+                # user=False (an MCP client is not the user); this lets a
+                # caller name a saved plan and nothing more: no mode is passed,
+                # so the session's own mode applies, and the gate, the acting
+                # lock and the private-capture check in start() still hold for
+                # every step the plan takes.
+                plan = args.get("plan")
+                if not isinstance(plan, dict):
+                    raise ValueError("run_routine needs a plan")
+                routine = Routine.read(plan, where="routine")
+                return await self.start(routine.request, user=True, routine=routine)
             case "run_task":
                 args.pop("user", None)
                 # The caller names where frames go only within what the user

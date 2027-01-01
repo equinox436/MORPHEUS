@@ -4,15 +4,8 @@ from __future__ import annotations
 
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
-from ..tasks.routines import Routine, RoutineError
+from ..tasks.routines import MAX_ROUTINES, Routine, RoutineError, check_name, match, name_key
 from .dispatch import recoverable
-
-
-def _key(name: str) -> str:
-    return " ".join(name.split()).casefold()
-
-
-MAX_ROUTINES = 32
 
 
 def catalog(data: dict) -> dict[str, Routine]:
@@ -28,26 +21,16 @@ def catalog(data: dict) -> dict[str, Routine]:
         if not isinstance(row, dict) or set(row) != {"name", "plan"}:
             raise RoutineError(f"{where}: expected exactly name and plan")
         name = row["name"]
-        if not isinstance(name, str) or not name.isprintable() or not _key(name):
-            raise RoutineError(f"{where}: the name must be printable text with at least one word")
-        if len(name) > 80:
-            raise RoutineError(f"{where}: the name is {len(name)} characters; at most 80")
-        key = _key(name)
+        try:
+            name = check_name(name)
+        except RoutineError as exc:
+            raise RoutineError(f"{where}: {exc}") from None
+        key = name_key(name)
         if key in first:
             raise RoutineError(f"{where} ({name!r}): the name is already used by routine {first[key]}")
         first[key] = position
         result[key] = Routine.read(row["plan"], where=f"{where} ({name!r})")
     return result
-
-
-def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Routine | None:
-    verb, _, name = _key(text).partition(" ")
-    if verb != "run":
-        return None
-    # Speech transcription often adds a final period. Prefer the exact name.
-    if exact or name in routines:
-        return routines.get(name)
-    return routines.get(name.removesuffix("."))
 
 
 async def replay(brain, routine: Routine) -> RunResult | None:

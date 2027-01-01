@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,6 +13,9 @@ from ..redact import redact
 from ..safety.gate import SENSITIVE_FIELD, SafetyGate, fast_name_ok
 
 MAX_STEPS = 40
+# One session holds at most this many named routines — the client's own set,
+# registered with routines.set (protocol/README.md).
+MAX_ROUTINES = 32
 
 
 class RoutineError(ValueError):
@@ -150,6 +154,69 @@ class Routine:
             target,
             tuple(Step.read(step, request, where=f"{where} step {k}") for k, step in enumerate(steps, 1)),
         )
+
+
+# Words that name the act of running a routine rather than the routine itself.
+_FILLER = frozenset({"run", "the", "a", "an", "my", "please", "do", "now", "again", "that", "this"})
+
+
+def name_key(name: str) -> str:
+    """How a routine name is stored: whitespace collapsed, casefolded.
+
+    Case never separates two routines, so "Daily Report" and "daily report"
+    are one name; every other character of the name is kept.
+    """
+    return " ".join(name.split()).casefold()
+
+
+def check_name(name: Any) -> str:
+    """A routine name as it is kept: trimmed, runs of space collapsed, and
+    refused when it is not printable text carrying at least one word."""
+    if not isinstance(name, str) or not name_key(name):
+        raise RoutineError("the name must be printable text with at least one word")
+    name = " ".join(name.split())
+    if len(name) > 80:
+        raise RoutineError(f"the name is {len(name)} characters; at most 80")
+    if not name.isprintable():
+        raise RoutineError("the name must be plain text")
+    return name
+
+
+def _words(text: str) -> tuple[str, ...]:
+    """The words that identify a routine name.
+
+    Punctuation and the filler around the act of running it ("run the daily
+    report") are not part of what the routine is called. Whole words, in
+    order: "report daily" is a different name, and nothing here matches on a
+    resemblance, so a routine is never picked up by a passing similarity.
+    """
+    parts = re.sub(r"[^a-z0-9]+", " ", text.casefold()).split()
+    return tuple(part for part in parts if part not in _FILLER)
+
+
+def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Routine | None:
+    """The routine `text` names — `run <name>` — or None.
+
+    The name is tried as saved first (case and spacing aside), which is how
+    `exact` answers: a Run button that must not run a stale name gets the one
+    it named or nothing. Otherwise the words are enough, so "run the daily
+    report" finds "Daily Report". Two routines the words cannot tell apart
+    are no match at all — never a guess.
+    """
+    verb, _, rest = name_key(text).partition(" ")
+    if verb != "run":
+        return None
+    if rest in routines:
+        return routines[rest]
+    if exact:
+        return None  # a Run button gets the name it named or nothing at all
+    if rest.removesuffix(".") in routines:  # speech transcription adds a period
+        return routines[rest.removesuffix(".")]
+    wanted = _words(rest)
+    if not wanted:
+        return None
+    hit = [routine for key, routine in routines.items() if _words(key) == wanted]
+    return hit[0] if len(hit) == 1 else None
 
 
 @dataclass
