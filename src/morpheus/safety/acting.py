@@ -12,6 +12,8 @@ an alias).
 The lock is flock on macOS and Linux and msvcrt.locking on Windows. Both
 belong to the open file, so a run that crashes or is killed lets go at once,
 and two sessions in one brain exclude each other like two processes do.
+A Python with neither primitive cannot tell whether another run acts, so
+it refuses to act rather than proceed unprotected.
 """
 
 from __future__ import annotations
@@ -45,10 +47,18 @@ class AgentActing(ValueError):
 
 
 class LockUnavailable(AgentActing):
-    """The lock file cannot be created or opened (a read-only home folder):
-    the run refuses, since it could not tell whether another one acts."""
+    """The lock cannot be taken: the lock file cannot be created or opened
+    (a read-only home folder), or this Python has no locking primitive at
+    all. The run refuses either way, since it could not tell whether
+    another one acts."""
 
-    def __init__(self, exc: OSError):
+    def __init__(self, exc: OSError | None = None):
+        if exc is None:
+            super().__init__(
+                "Morpheus cannot take its acting lock (this Python has no "
+                "file locking), so it will not act."
+            )
+            return
         why = exc.strerror or type(exc).__name__
         super().__init__(
             f"Morpheus cannot create its acting lock ({why}), so it will not act. "
@@ -61,7 +71,9 @@ def lock_path() -> Path:
     return Path.home() / ".morpheus" / FILE_NAME
 
 
-def _try_lock(fd: int) -> bool:
+def _try_lock(fd: int) -> bool | None:
+    """True: we hold it. False: another run does. None: this Python has no
+    locking primitive — the caller must refuse, never proceed."""
     if fcntl is not None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -75,13 +87,14 @@ def _try_lock(fd: int) -> bool:
         except OSError:
             return False
         return True
-    return True  # no lock call on this system
+    return None  # no lock call on this system: cannot tell, so do not act
 
 
 @contextmanager
 def acting() -> Iterator[None]:
     """Hold the acting lock for the block; AgentActing at once if another run
-    holds it, LockUnavailable if the lock file cannot be opened."""
+    holds it, LockUnavailable if the lock cannot be taken (home not
+    writable, or no locking primitive on this platform)."""
     path = lock_path()
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -89,7 +102,10 @@ def acting() -> Iterator[None]:
     except OSError as exc:
         raise LockUnavailable(exc) from None
     try:
-        if not _try_lock(fd):
+        held = _try_lock(fd)
+        if held is None:
+            raise LockUnavailable() from None  # no primitive: refuse
+        if not held:
             raise AgentActing()
         try:
             yield

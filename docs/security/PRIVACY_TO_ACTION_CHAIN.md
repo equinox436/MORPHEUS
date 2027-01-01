@@ -393,7 +393,7 @@ and those can only make settings stricter."*
 
 ### Enforcement of "only the owner may loosen"
 
-`src/morpheus/server/session.py:470-474`
+`src/morpheus/server/session.py:478-482`
 
 ```python
 asked = data.get("confirmations")
@@ -407,8 +407,8 @@ A non-owner sending `confirmations: False` matches **neither** branch — no
 error, but the value stays at its default `True` (L319). Tightening is open to
 all; loosening requires the token.
 
-`self.owner` is read in exactly two places: `session.py:473` (confirmations) and
-`session.py:1410` (drive consent).
+`self.owner` is read in exactly two places: `session.py:481` (confirmations) and
+`session.py:1438` (drive consent).
 
 ---
 
@@ -416,38 +416,42 @@ all; loosening requires the token.
 
 `src/morpheus/safety/acting.py`
 
-- **L59-61 `lock_path()`** — `Path.home() / ".morpheus" / "acting.lock"`,
+- **L69-71 `lock_path()`** — `Path.home() / ".morpheus" / "acting.lock"`,
   *"Fixed per user: a run cannot pick another lock with `--data-dir`"* — path
   bypass is closed.
-- **L47-49 `LockUnavailable`** — *"the lock file cannot be created or opened…
-  the run refuses, since it could not tell whether another one acts"* — fail-closed
-  on unknown state.
-- **L87/L88** — dir `0o700`, file `0o600`.
-- **L92** second holder → `AgentActing` (a `ValueError`, so control/MCP callers
+- **L49-53 `LockUnavailable`** — *"the lock cannot be taken… the run refuses,
+  since it could not tell whether another one acts"* — fail-closed on unknown
+  state, whether the file cannot be opened or this Python has no locking
+  primitive at all.
+- **L100-101** — dir `0o700`, file `0o600`.
+- **L109** second holder → `AgentActing` (a `ValueError`, so control/MCP callers
   get the message rather than "control request failed").
-- **L101** `os.close(fd)` releases the flock; a crashed run lets go at once.
-- Motivation (L1-15): public #63 — a model that types a Morpheus command into a
+- **L117** `os.close(fd)` releases the flock; a crashed run lets go at once.
+- Motivation (L1-17): public #63 — a model that types a Morpheus command into a
   terminal cannot start a second agent behind the first one's back.
 
-### ⚠ The one genuine fail-open found
+### ✅ FIXED — the one genuine fail-open is now a refusal
 
-```rust
-// acting.py:78
+```python
+# acting.py:78 (old)
 return True  # no lock call on this system
 ```
 
-If **neither** `fcntl` nor `msvcrt` is importable, `_try_lock` reports success
-and two agents can both proceed — the opposite of `LockUnavailable`'s
-fail-closed stance two lines above.
+If **neither** `fcntl` nor `msvcrt` is importable, `_try_lock` used to report
+success and two agents could both proceed — the opposite of `LockUnavailable`'s
+fail-closed stance two lines above, and the only place in the chain where
+"I cannot tell" became *proceed* rather than *refuse*.
 
-**Severity: low.** Unreachable on Windows (`msvcrt`), macOS and Linux (`fcntl`);
-only exotic embeddings lack both. But it is a fail-open *return*, not a refusal,
-and it sits directly beside a function whose stated contract is *"refuses since
-it could not tell."*
+**Severity was low.** Unreachable on Windows (`msvcrt`), macOS and Linux
+(`fcntl`); only exotic embeddings lack both.
 
-**Recommended direction (do not act on this yet):** `return False` + raise
-`LockUnavailable`, matching the neighbouring contract. Flagged for the record —
-it is a one-line change to security-critical code and must not be made casually.
+**Now (`acting.py:74-90`, `105-107`):** `_try_lock` returns `None` for "no
+primitive" — its contract is *True: we hold it / False: another run does /
+None: cannot tell* — and `acting()` raises `LockUnavailable()` with its own
+message ("this Python has no file locking), so it will not act"). The
+originally suggested `return False` was deliberately refined: it would have
+failed closed but raised `AgentActing` claiming *another* agent is acting
+when none exists. Test: `test_a_python_without_a_locking_primitive_refuses`.
 
 ---
 
@@ -455,12 +459,14 @@ it is a one-line change to security-critical code and must not be made casually.
 
 Ordered by priority.
 
-### 13.1 `acting.py:78` — fail-open on a platform with no locking primitive
-See §12. Narrow reach, but it is the only place in the chain where "I cannot
-tell" becomes *proceed* rather than *refuse*.
+### 13.1 ✅ FIXED — `acting.py` — no locking primitive now refuses
+See §12. What was the chain's only fail-open (`return True # no lock call on
+this system`) now returns `None` from `_try_lock` and raises `LockUnavailable`
+with its own accurate message, so "I cannot tell" means *refuse*. Covered by
+`test_a_python_without_a_locking_primitive_refuses`.
 
 ### 13.2 "Only the owner may loosen" is per-setting, not structural
-`session.py:473` and `session.py:1410` each implement the rule individually.
+`session.py:481` and `session.py:1438` each implement the rule individually.
 There is no shared helper that says *"this field may only be loosened by an
 owner."* **A future setting added without its own check would silently default
 to open.** The policy comment at `session.py:320-322` states the rule but does

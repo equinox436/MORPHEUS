@@ -141,6 +141,28 @@ def test_an_unwritable_home_refuses_with_a_plain_message(tmp_path, monkeypatch, 
     assert "home folder is writable" in err and "Traceback" not in err
 
 
+def test_a_python_without_a_locking_primitive_refuses(tmp_path, monkeypatch, capsys):
+    """No fcntl and no msvcrt: the run cannot tell whether another one acts,
+    so it refuses. The chain's only 'I cannot tell' must never become
+    proceed (docs/security/PRIVACY_TO_ACTION_CHAIN.md, §13.1)."""
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", None)
+    monkeypatch.setattr(acting, "lock_path", lambda: tmp_path / acting.FILE_NAME)
+    with pytest.raises(acting.LockUnavailable, match="no file locking"):
+        with acting.acting():
+            pass
+
+    async def refused(args, cfg):
+        with acting.acting():
+            pass
+
+    monkeypatch.setattr(cli, "_run_async", refused)
+    args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
+    assert cli.cmd_run(args) == 2
+    err = capsys.readouterr().err
+    assert "will not act" in err and "Traceback" not in err
+
+
 def test_insert_says_another_agent_is_acting():
     from test_server import client, send, until
 
